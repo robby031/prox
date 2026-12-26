@@ -39,6 +39,24 @@ impl RoundRobin {
         }
     }
 
+    pub fn pick(&self) -> &str {
+        let len = self.backends.len();
+        let start = self.counter.fetch_add(1, Ordering::Relaxed) % len;
+        let idx = (0..len)
+            .map(|i| (start + i) % len)
+            .find(|&i| self.healthy[i].load(Ordering::Relaxed))
+            .unwrap_or(start);
+        &self.backends[idx]
+    }
+
+    pub fn mark_down(&self, addr: &str) {
+        for (backend, healthy) in self.backends.iter().zip(&self.healthy) {
+            if backend == addr && healthy.swap(false, Ordering::Relaxed) {
+                eprintln!("[{}] Backend {addr} DOWN", self.name);
+            }
+        }
+    }
+
     pub async fn connect_next(&self) -> Result<(String, TcpStream)> {
         let start_idx = self.counter.fetch_add(1, Ordering::Relaxed) % self.backends.len();
 

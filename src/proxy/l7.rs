@@ -8,7 +8,9 @@ use hyper::body::{Body as _, Bytes, Incoming};
 use hyper::header::{HeaderMap, HeaderName, HeaderValue};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper::{Method, Request, Response, StatusCode};
+use hyper::{Method, Request, Response, StatusCode, Uri};
+use hyper_util::client::legacy::{Client, connect::HttpConnector};
+use hyper_util::rt::TokioExecutor;
 use hyper_util::rt::TokioIo;
 use sha2::Sha256;
 use std::collections::HashMap;
@@ -19,6 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 
+type HttpClient = Client<HttpConnector, RespBody>;
 type RespBody = BoxBody<Bytes, hyper::Error>;
 
 #[derive(Clone)]
@@ -37,6 +40,7 @@ pub struct L7Router {
     fallback_max_attempt: usize,
     fallback_headers: HeaderMap,
     secret: Option<String>,
+    client: HttpClient,
 }
 
 impl L7Router {
@@ -74,6 +78,7 @@ impl L7Router {
             fallback_max_attempt: fallback_max_attempt,
             fallback_headers: parse_headers(&fallback_headers)?,
             secret: secret,
+            client: Client::builder(TokioExecutor::new()).build_http(),
         })
     }
 
@@ -145,20 +150,17 @@ async fn handle_request(
 
     let mut body = Some(body.boxed());
     let mut last_error = (StatusCode::BAD_GATEWAY, "upstream error");
+    let path_query = parts.uri.path_and_query().map_or("/", |p| p.as_str());
 
     for attempt in 1..=max_attempts {
-        let (addr, stream) = match lb.connect_next().await {
-            Ok(conn) => conn,
-            Err(err) => {
-                eprintln!("L7 no healthy backend for {path}: {err}");
-                return Ok(text_response(
-                    StatusCode::BAD_GATEWAY,
-                    "all backends offline",
-                ));
-            }
+        let addr = lb.pick();
+        let Ok(uri) = format!("http://{addr}{path_query}").parse::<Uri>() else {
+            return Ok(text_response(
+                StatusCode::BAD_GATEWAY,
+                "invalid backend address",
+            ));
         };
 
-        // Percobaan pertama pakai body asli, retry pakai body kosong.
         let out_body = body.take().unwrap_or_else(|| {
             Empty::<Bytes>::new()
                 .map_err(|never| match never {})
@@ -166,21 +168,27 @@ async fn handle_request(
         });
         let mut out = Request::new(out_body);
         *out.method_mut() = parts.method.clone();
-        *out.uri_mut() = parts.uri.clone();
-        *out.version_mut() = parts.version;
+        *out.uri_mut() = uri;
         *out.headers_mut() = parts.headers.clone();
         strip_hop_by_hop(out.headers_mut());
 
+        for (name, value) in extra_headers {
+            out.headers_mut().insert(name.clone(), value.clone());
+        }
+        if let Ok(host) = HeaderValue::from_str(addr) {
+            out.headers_mut().insert(hyper::header::HOST, host);
+        }
+        if let Ok(ip) = HeaderValue::from_str(&client_ip.to_string()) {
+            out.headers_mut().append("x-forwarded-for", ip);
+        }
+
         out.headers_mut().remove("x-proxy-timestamp");
         out.headers_mut().remove("x-proxy-signature");
-
         if let Some(secret) = &router.secret {
             let ts = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());
-            let path_query = parts.uri.path_and_query().map_or("/", |p| p.as_str());
             let sig = sign(secret.as_bytes(), ts, parts.method.as_str(), path_query);
-
             out.headers_mut()
                 .insert("x-proxy-timestamp", HeaderValue::from(ts));
             if let Ok(value) = HeaderValue::from_str(&sig) {
@@ -188,59 +196,30 @@ async fn handle_request(
             }
         }
 
-        for (name, value) in extra_headers {
-            out.headers_mut().insert(name.clone(), value.clone());
-        }
-
-        if let Ok(host) = hyper::header::HeaderValue::from_str(&addr) {
-            out.headers_mut().insert(hyper::header::HOST, host);
-        }
-
-        if let Ok(ip) = hyper::header::HeaderValue::from_str(&client_ip.to_string()) {
-            out.headers_mut().append("x-forwarded-for", ip);
-        }
-
-        println!("{:?}", out.headers());
-
-        // Response upstream
-        match send_once(stream, out, req_timeout).await {
-            Ok(mut res) => {
+        match timeout(req_timeout, router.client.request(out)).await {
+            Ok(Ok(mut res)) => {
                 strip_hop_by_hop(res.headers_mut());
                 res.headers_mut()
-                    .insert("x-proxy", hyper::header::HeaderValue::from_static("prox"));
+                    .insert("x-proxy", HeaderValue::from_static("prox"));
                 return Ok(res.map(|b| b.boxed()));
             }
-            Err((status, msg)) => {
-                eprintln!("L7 {msg} from {addr} (attempt {attempt}/{max_attempts})");
-                last_error = (status, msg);
+            Ok(Err(err)) => {
+                if err.is_connect() {
+                    lb.mark_down(addr);
+                }
+                eprintln!(
+                    "L7 upstream error from {addr} (attempt {attempt}/{max_attempts}): {err}"
+                );
+                last_error = (StatusCode::BAD_GATEWAY, "upstream error");
+            }
+            Err(_) => {
+                eprintln!("L7 timeout from {addr} (attempt {attempt}/{max_attempts})");
+                last_error = (StatusCode::GATEWAY_TIMEOUT, "upstream timeout");
             }
         }
     }
 
     Ok(text_response(last_error.0, last_error.1))
-}
-
-async fn send_once(
-    stream: tokio::net::TcpStream,
-    req: Request<RespBody>,
-    limit: Duration,
-) -> Result<Response<Incoming>, (StatusCode, &'static str)> {
-    let io = TokioIo::new(stream);
-    let (mut sender, conn) = timeout(limit, hyper::client::conn::http1::handshake(io))
-        .await
-        .map_err(|_| (StatusCode::GATEWAY_TIMEOUT, "backend timeout"))?
-        .map_err(|_| (StatusCode::BAD_GATEWAY, "backend handshake failed"))?;
-
-    tokio::spawn(async move {
-        if let Err(err) = conn.await {
-            eprintln!("L7 backend connection closed: {err}");
-        }
-    });
-
-    timeout(limit, sender.send_request(req))
-        .await
-        .map_err(|_| (StatusCode::GATEWAY_TIMEOUT, "upstream timeout"))?
-        .map_err(|_| (StatusCode::BAD_GATEWAY, "upstream error"))
 }
 
 // Response internal prox
