@@ -51,12 +51,15 @@ impl L7Router {
         let mut routes = routes_cfg
             .into_iter()
             .map(|r| {
+                let headers = parse_headers(&r.headers)?;
+                let lb = Arc::new(RoundRobin::new(r.backends, r.timeout_ms));
+                crate::lb::health::spawn(Arc::clone(&lb));
                 Ok(RoutePool {
-                    headers: parse_headers(&r.headers)?,
+                    headers,
+                    lb,
                     prefix: r.prefix,
                     timeout: Duration::from_millis(r.timeout_ms),
                     max_attempt: r.max_attempt,
-                    lb: Arc::new(RoundRobin::new(r.backends, r.timeout_ms)),
                 })
             })
             .collect::<Result<Vec<_>>>()?;

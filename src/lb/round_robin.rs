@@ -1,10 +1,11 @@
 use anyhow::{Result, anyhow};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 pub struct RoundRobin {
+    healthy: Vec<AtomicBool>,
     backends: Vec<String>,
     counter: AtomicUsize,
     timeout: Duration,
@@ -13,17 +14,38 @@ pub struct RoundRobin {
 impl RoundRobin {
     pub fn new(backends: Vec<String>, timeout_ms: u64) -> Self {
         Self {
+            healthy: backends.iter().map(|_| AtomicBool::new(true)).collect(),
             backends,
             counter: AtomicUsize::new(0),
             timeout: Duration::from_millis(timeout_ms),
         }
     }
 
+    pub async fn check(&self) {
+        for (addr, healthy) in self.backends.iter().zip(&self.healthy) {
+            let up = matches!(
+                timeout(self.timeout, TcpStream::connect(addr)).await,
+                Ok(Ok(_))
+            );
+            // Log hanya saat status berubah.
+            if healthy.swap(up, Ordering::Relaxed) != up {
+                eprintln!("Backend {addr} {}", if up { "UP" } else { "DOWN" });
+            }
+        }
+    }
+
     pub async fn connect_next(&self) -> Result<(String, TcpStream)> {
         let start_idx = self.counter.fetch_add(1, Ordering::Relaxed) % self.backends.len();
 
+        let all_down = self.healthy.iter().all(|h| !h.load(Ordering::Relaxed));
+
         for i in 0..self.backends.len() {
             let idx = (start_idx + i) % self.backends.len();
+
+            if !all_down && !self.healthy[idx].load(Ordering::Relaxed) {
+                continue;
+            }
+
             let addr = &self.backends[idx];
 
             match timeout(self.timeout, TcpStream::connect(addr)).await {

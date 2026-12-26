@@ -12,7 +12,6 @@ use std::sync::Arc;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    health::init();
     telemetry::init();
 
     let cfg = Config::load("config.toml")?.config;
@@ -20,6 +19,9 @@ async fn main() -> Result<()> {
     let l4 = async {
         if let Some(l4) = cfg.l4 {
             let lb = Arc::new(RoundRobin::new(l4.backends, l4.timeout_ms));
+
+            health::spawn(Arc::clone(&lb));
+
             proxy::l4::run(&l4.listen_addr, lb).await?;
         }
         anyhow::Ok(())
@@ -29,6 +31,9 @@ async fn main() -> Result<()> {
         if let Some(l7) = cfg.l7 {
             let secret = std::env::var("PROX_SECRET").ok().filter(|s| !s.is_empty());
             let fallback = Arc::new(RoundRobin::new(l7.backends, l7.timeout_ms));
+
+            health::spawn(Arc::clone(&fallback));
+
             let router = Arc::new(L7Router::new(
                 l7.routes,
                 fallback,
