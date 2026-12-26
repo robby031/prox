@@ -52,7 +52,7 @@ impl L7Router {
             .into_iter()
             .map(|r| {
                 let headers = parse_headers(&r.headers)?;
-                let lb = Arc::new(RoundRobin::new(r.backends, r.timeout_ms));
+                let lb = Arc::new(RoundRobin::new(r.prefix.clone(), r.backends, r.timeout_ms));
                 crate::lb::health::spawn(Arc::clone(&lb));
                 Ok(RoutePool {
                     headers,

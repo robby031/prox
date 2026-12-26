@@ -5,6 +5,7 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 pub struct RoundRobin {
+    name: String,
     healthy: Vec<AtomicBool>,
     backends: Vec<String>,
     counter: AtomicUsize,
@@ -12,8 +13,9 @@ pub struct RoundRobin {
 }
 
 impl RoundRobin {
-    pub fn new(backends: Vec<String>, timeout_ms: u64) -> Self {
+    pub fn new(name: impl Into<String>, backends: Vec<String>, timeout_ms: u64) -> Self {
         Self {
+            name: name.into(),
             healthy: backends.iter().map(|_| AtomicBool::new(true)).collect(),
             backends,
             counter: AtomicUsize::new(0),
@@ -27,9 +29,12 @@ impl RoundRobin {
                 timeout(self.timeout, TcpStream::connect(addr)).await,
                 Ok(Ok(_))
             );
-            // Log hanya saat status berubah.
             if healthy.swap(up, Ordering::Relaxed) != up {
-                eprintln!("Backend {addr} {}", if up { "UP" } else { "DOWN" });
+                eprintln!(
+                    "[{}] Backend {addr} {}",
+                    self.name,
+                    if up { "UP" } else { "DOWN" }
+                );
             }
         }
     }
@@ -52,8 +57,11 @@ impl RoundRobin {
                 Ok(Ok(stream)) => {
                     return Ok((addr.clone(), stream));
                 }
-                Ok(Err(e)) => eprintln!("Backend {addr} offline: {e}"),
-                Err(_) => eprintln!("Backend {addr} timeout ({:?})", self.timeout),
+                Ok(Err(e)) => eprintln!("[{}] Backend {addr} offline: {e}", self.name),
+                Err(_) => eprintln!(
+                    "[{}] Backend {addr} timeout ({:?})",
+                    self.name, self.timeout
+                ),
             }
         }
 

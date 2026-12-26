@@ -18,7 +18,7 @@ async fn main() -> Result<()> {
 
     let l4 = async {
         if let Some(l4) = cfg.l4 {
-            let lb = Arc::new(RoundRobin::new(l4.backends, l4.timeout_ms));
+            let lb = Arc::new(RoundRobin::new("l4", l4.backends, l4.timeout_ms));
 
             health::spawn(Arc::clone(&lb));
 
@@ -30,7 +30,7 @@ async fn main() -> Result<()> {
     let l7 = async {
         if let Some(l7) = cfg.l7 {
             let secret = std::env::var("PROX_SECRET").ok().filter(|s| !s.is_empty());
-            let fallback = Arc::new(RoundRobin::new(l7.backends, l7.timeout_ms));
+            let fallback = Arc::new(RoundRobin::new("l7", l7.backends, l7.timeout_ms));
 
             health::spawn(Arc::clone(&fallback));
 
