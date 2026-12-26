@@ -1,0 +1,271 @@
+use crate::config::config_l7::RouteConfig;
+use crate::lb::round_robin::RoundRobin;
+use anyhow::{Context, Result};
+use http_body_util::Empty;
+use http_body_util::{BodyExt, Full, combinators::BoxBody};
+use hyper::body::{Body as _, Bytes, Incoming};
+use hyper::header::{HeaderMap, HeaderName, HeaderValue};
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::TokioIo;
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio::time::timeout;
+
+type RespBody = BoxBody<Bytes, hyper::Error>;
+
+#[derive(Clone)]
+struct RoutePool {
+    prefix: String,
+    lb: Arc<RoundRobin>,
+    timeout: Duration,
+    max_attempt: usize,
+    headers: HeaderMap,
+}
+
+pub struct L7Router {
+    routes: Vec<RoutePool>,
+    fallback: Arc<RoundRobin>,
+    fallback_timeout: Duration,
+    fallback_max_attempt: usize,
+    fallback_headers: HeaderMap,
+}
+
+impl L7Router {
+    pub fn new(
+        routes_cfg: Vec<RouteConfig>,
+        fallback: Arc<RoundRobin>,
+        fallback_timeout_ms: u64,
+        fallback_max_attempt: usize,
+        fallback_headers: HashMap<String, String>,
+    ) -> Result<Self> {
+        let mut routes = routes_cfg
+            .into_iter()
+            .map(|r| {
+                Ok(RoutePool {
+                    headers: parse_headers(&r.headers)?,
+                    prefix: r.prefix,
+                    timeout: Duration::from_millis(r.timeout_ms),
+                    max_attempt: r.max_attempt,
+                    lb: Arc::new(RoundRobin::new(r.backends, r.timeout_ms)),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+
+        // Prefix terpanjang di depan biar matching-nya akurat.
+        routes.sort_by(|a, b| b.prefix.len().cmp(&a.prefix.len()));
+
+        Ok(Self {
+            routes,
+            fallback,
+            fallback_timeout: Duration::from_millis(fallback_timeout_ms),
+            fallback_max_attempt: fallback_max_attempt,
+            fallback_headers: parse_headers(&fallback_headers)?,
+        })
+    }
+
+    fn select_pool(&self, path: &str) -> (&Arc<RoundRobin>, Duration, usize, &HeaderMap) {
+        for route in &self.routes {
+            let is_match = path
+                .strip_prefix(route.prefix.as_str())
+                .is_some_and(|sisa| {
+                    sisa.is_empty() || sisa.starts_with('/') || route.prefix.ends_with('/')
+                });
+            if is_match {
+                return (&route.lb, route.timeout, route.max_attempt, &route.headers);
+            }
+        }
+        (
+            &self.fallback,
+            self.fallback_timeout,
+            self.fallback_max_attempt,
+            &self.fallback_headers,
+        )
+    }
+}
+
+pub async fn run(listen_addr: &str, router: Arc<L7Router>) -> Result<()> {
+    let listener = TcpListener::bind(listen_addr).await?;
+    println!("L7 proxy listening on {listen_addr}");
+
+    loop {
+        let (stream, peer) = match listener.accept().await {
+            Ok(conn) => conn,
+            Err(e) => {
+                eprintln!("failed accept: {e}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+
+        let io = TokioIo::new(stream);
+        let router = Arc::clone(&router);
+
+        tokio::spawn(async move {
+            let service = service_fn(move |req| {
+                let router = Arc::clone(&router);
+                handle_request(router, req, peer.ip())
+            });
+
+            if let Err(err) = http1::Builder::new().serve_connection(io, service).await {
+                eprintln!("L7 connection error: {err}");
+            }
+        });
+    }
+}
+
+async fn handle_request(
+    router: Arc<L7Router>,
+    req: Request<Incoming>,
+    client_ip: std::net::IpAddr,
+) -> Result<Response<RespBody>, Infallible> {
+    let (parts, body) = req.into_parts();
+    let path = parts.uri.path();
+    let (lb, req_timeout, pool_max_attempt, extra_headers) = router.select_pool(path);
+
+    let is_idempotent = matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS);
+    let max_attempts = if is_idempotent && body.is_end_stream() {
+        pool_max_attempt
+    } else {
+        1
+    };
+
+    let mut body = Some(body.boxed());
+    let mut last_error = (StatusCode::BAD_GATEWAY, "upstream error");
+
+    for attempt in 1..=max_attempts {
+        let (addr, stream) = match lb.connect_next().await {
+            Ok(conn) => conn,
+            Err(err) => {
+                eprintln!("L7 no healthy backend for {path}: {err}");
+                return Ok(text_response(
+                    StatusCode::BAD_GATEWAY,
+                    "all backends offline",
+                ));
+            }
+        };
+
+        // Percobaan pertama pakai body asli, retry pakai body kosong.
+        let out_body = body.take().unwrap_or_else(|| {
+            Empty::<Bytes>::new()
+                .map_err(|never| match never {})
+                .boxed()
+        });
+        let mut out = Request::new(out_body);
+        *out.method_mut() = parts.method.clone();
+        *out.uri_mut() = parts.uri.clone();
+        *out.version_mut() = parts.version;
+        *out.headers_mut() = parts.headers.clone();
+        strip_hop_by_hop(out.headers_mut());
+
+        for (name, value) in extra_headers {
+            out.headers_mut().insert(name.clone(), value.clone());
+        }
+
+        if let Ok(host) = hyper::header::HeaderValue::from_str(&addr) {
+            out.headers_mut().insert(hyper::header::HOST, host);
+        }
+
+        if let Ok(ip) = hyper::header::HeaderValue::from_str(&client_ip.to_string()) {
+            out.headers_mut().append("x-forwarded-for", ip);
+        }
+
+        println!("{:?}", out.headers());
+
+        // Response upstream
+        match send_once(stream, out, req_timeout).await {
+            Ok(mut res) => {
+                strip_hop_by_hop(res.headers_mut());
+                res.headers_mut()
+                    .insert("x-proxy", hyper::header::HeaderValue::from_static("prox"));
+                return Ok(res.map(|b| b.boxed()));
+            }
+            Err((status, msg)) => {
+                eprintln!("L7 {msg} from {addr} (attempt {attempt}/{max_attempts})");
+                last_error = (status, msg);
+            }
+        }
+    }
+
+    Ok(text_response(last_error.0, last_error.1))
+}
+
+async fn send_once(
+    stream: tokio::net::TcpStream,
+    req: Request<RespBody>,
+    limit: Duration,
+) -> Result<Response<Incoming>, (StatusCode, &'static str)> {
+    let io = TokioIo::new(stream);
+    let (mut sender, conn) = timeout(limit, hyper::client::conn::http1::handshake(io))
+        .await
+        .map_err(|_| (StatusCode::GATEWAY_TIMEOUT, "backend timeout"))?
+        .map_err(|_| (StatusCode::BAD_GATEWAY, "backend handshake failed"))?;
+
+    tokio::spawn(async move {
+        if let Err(err) = conn.await {
+            eprintln!("L7 backend connection closed: {err}");
+        }
+    });
+
+    timeout(limit, sender.send_request(req))
+        .await
+        .map_err(|_| (StatusCode::GATEWAY_TIMEOUT, "upstream timeout"))?
+        .map_err(|_| (StatusCode::BAD_GATEWAY, "upstream error"))
+}
+
+// Response internal prox
+fn text_response(status: StatusCode, msg: &str) -> Response<RespBody> {
+    let body = Full::new(Bytes::from(msg.to_string()))
+        .map_err(|never| match never {})
+        .boxed();
+
+    Response::builder()
+        .status(status)
+        .header("content-type", "text/plain; charset=utf-8")
+        .body(body)
+        .unwrap()
+}
+
+fn parse_headers(raw: &HashMap<String, String>) -> Result<HeaderMap> {
+    let mut map = HeaderMap::new();
+    for (k, v) in raw {
+        let name = HeaderName::from_bytes(k.as_bytes())
+            .with_context(|| format!("invalid header name: {k}"))?;
+        let value =
+            HeaderValue::from_str(v).with_context(|| format!("invalid header value: {k}"))?;
+        map.insert(name, value);
+    }
+    Ok(map)
+}
+
+fn strip_hop_by_hop(headers: &mut HeaderMap) {
+    let listed: Vec<HeaderName> = headers
+        .get_all(hyper::header::CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .filter_map(|name| name.trim().parse().ok())
+        .collect();
+
+    for name in listed {
+        headers.remove(name);
+    }
+
+    for name in [
+        "connection",
+        "keep-alive",
+        "proxy-connection",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+    ] {
+        headers.remove(name);
+    }
+}

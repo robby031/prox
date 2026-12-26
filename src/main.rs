@@ -1,0 +1,45 @@
+mod config;
+mod lb;
+mod proxy;
+mod telemetry;
+
+use crate::lb::health;
+use anyhow::Result;
+use config::Config;
+use lb::round_robin::RoundRobin;
+use proxy::l7::L7Router;
+use std::sync::Arc;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    health::init();
+    telemetry::init();
+
+    let cfg = Config::load("config.toml")?.config;
+
+    let l4 = async {
+        if let Some(l4) = cfg.l4 {
+            let lb = Arc::new(RoundRobin::new(l4.backends, l4.timeout_ms));
+            proxy::l4::run(&l4.listen_addr, lb).await?;
+        }
+        anyhow::Ok(())
+    };
+
+    let l7 = async {
+        if let Some(l7) = cfg.l7 {
+            let fallback = Arc::new(RoundRobin::new(l7.backends, l7.timeout_ms));
+            let router = Arc::new(L7Router::new(
+                l7.routes,
+                fallback,
+                l7.timeout_ms,
+                l7.max_attempt,
+                l7.headers,
+            )?);
+            proxy::l7::run(&l7.listen_addr, router).await?;
+        }
+        anyhow::Ok(())
+    };
+
+    tokio::try_join!(l4, l7)?;
+    Ok(())
+}
