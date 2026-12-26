@@ -9,6 +9,8 @@ use config::Config;
 use lb::round_robin::RoundRobin;
 use proxy::l7::L7Router;
 use std::sync::Arc;
+use tokio::signal::unix::{SignalKind, signal};
+use tokio_util::sync::CancellationToken;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -16,13 +18,25 @@ async fn main() -> Result<()> {
 
     let cfg = Config::load("config.toml")?.config;
 
+    let shutdown = CancellationToken::new();
+    let mut sigterm = signal(SignalKind::terminate())?;
+    let trigger = shutdown.clone();
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = sigterm.recv() => {}
+        }
+        println!("shutting down...");
+        trigger.cancel();
+    });
+
     let l4 = async {
         if let Some(l4) = cfg.l4 {
             let lb = Arc::new(RoundRobin::new("l4", l4.backends, l4.timeout_ms));
 
             health::spawn(Arc::clone(&lb));
 
-            proxy::l4::run(&l4.listen_addr, lb).await?;
+            proxy::l4::run(&l4.listen_addr, lb, shutdown.clone()).await?;
         }
         anyhow::Ok(())
     };
@@ -42,7 +56,7 @@ async fn main() -> Result<()> {
                 l7.headers,
                 secret,
             )?);
-            proxy::l7::run(&l7.listen_addr, router).await?;
+            proxy::l7::run(&l7.listen_addr, router, shutdown.clone()).await?;
         }
         anyhow::Ok(())
     };

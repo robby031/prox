@@ -20,6 +20,8 @@ use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 type HttpClient = Client<HttpConnector, RespBody>;
 type RespBody = BoxBody<Bytes, hyper::Error>;
@@ -68,7 +70,7 @@ impl L7Router {
             })
             .collect::<Result<Vec<_>>>()?;
 
-        // Prefix terpanjang di depan biar matching-nya akurat.
+        // Prefix terpanjang di depan biar matching akurat.
         routes.sort_by(|a, b| b.prefix.len().cmp(&a.prefix.len()));
 
         Ok(Self {
@@ -102,12 +104,22 @@ impl L7Router {
     }
 }
 
-pub async fn run(listen_addr: &str, router: Arc<L7Router>) -> Result<()> {
+pub async fn run(
+    listen_addr: &str,
+    router: Arc<L7Router>,
+    shutdown: CancellationToken,
+) -> Result<()> {
     let listener = TcpListener::bind(listen_addr).await?;
     println!("L7 proxy listening on {listen_addr}");
+    let tracker = TaskTracker::new();
 
     loop {
-        let (stream, peer) = match listener.accept().await {
+        let accepted = tokio::select! {
+            _ = shutdown.cancelled() => break,
+            res = listener.accept() => res,
+        };
+
+        let (stream, peer) = match accepted {
             Ok(conn) => conn,
             Err(e) => {
                 eprintln!("failed accept: {e}");
@@ -118,18 +130,37 @@ pub async fn run(listen_addr: &str, router: Arc<L7Router>) -> Result<()> {
 
         let io = TokioIo::new(stream);
         let router = Arc::clone(&router);
+        let shutdown = shutdown.clone();
 
-        tokio::spawn(async move {
-            let service = service_fn(move |req| {
-                let router = Arc::clone(&router);
-                handle_request(router, req, peer.ip())
-            });
+        tracker.spawn(async move {
+            let service =
+                service_fn(move |req| handle_request(Arc::clone(&router), req, peer.ip()));
 
-            if let Err(err) = http1::Builder::new().serve_connection(io, service).await {
+            let conn = http1::Builder::new().serve_connection(io, service);
+            tokio::pin!(conn);
+
+            let result = tokio::select! {
+                res = conn.as_mut() => res,
+                _ = shutdown.cancelled() => {
+                    conn.as_mut().graceful_shutdown();
+                    conn.as_mut().await
+                }
+            };
+
+            if let Err(err) = result {
                 eprintln!("L7 connection error: {err}");
             }
         });
     }
+    drop(listener);
+    tracker.close();
+    if tokio::time::timeout(Duration::from_secs(10), tracker.wait())
+        .await
+        .is_err()
+    {
+        eprintln!("L7: time limit expired, remaining connections terminated");
+    }
+    Ok(())
 }
 
 async fn handle_request(
