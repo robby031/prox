@@ -27,6 +27,7 @@ async fn main() -> Result<()> {
 
     let l7 = async {
         if let Some(l7) = cfg.l7 {
+            let secret = std::env::var("PROX_SECRET").ok().filter(|s| !s.is_empty());
             let fallback = Arc::new(RoundRobin::new(l7.backends, l7.timeout_ms));
             let router = Arc::new(L7Router::new(
                 l7.routes,
@@ -34,6 +35,7 @@ async fn main() -> Result<()> {
                 l7.timeout_ms,
                 l7.max_attempt,
                 l7.headers,
+                secret,
             )?);
             proxy::l7::run(&l7.listen_addr, router).await?;
         }

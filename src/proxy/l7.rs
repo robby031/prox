@@ -1,6 +1,7 @@
 use crate::config::config_l7::RouteConfig;
 use crate::lb::round_robin::RoundRobin;
 use anyhow::{Context, Result};
+use hmac::{Hmac, KeyInit as _, Mac};
 use http_body_util::Empty;
 use http_body_util::{BodyExt, Full, combinators::BoxBody};
 use hyper::body::{Body as _, Bytes, Incoming};
@@ -9,10 +10,12 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
+use sha2::Sha256;
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 
@@ -33,6 +36,7 @@ pub struct L7Router {
     fallback_timeout: Duration,
     fallback_max_attempt: usize,
     fallback_headers: HeaderMap,
+    secret: Option<String>,
 }
 
 impl L7Router {
@@ -42,6 +46,7 @@ impl L7Router {
         fallback_timeout_ms: u64,
         fallback_max_attempt: usize,
         fallback_headers: HashMap<String, String>,
+        secret: Option<String>,
     ) -> Result<Self> {
         let mut routes = routes_cfg
             .into_iter()
@@ -65,6 +70,7 @@ impl L7Router {
             fallback_timeout: Duration::from_millis(fallback_timeout_ms),
             fallback_max_attempt: fallback_max_attempt,
             fallback_headers: parse_headers(&fallback_headers)?,
+            secret: secret,
         })
     }
 
@@ -161,6 +167,23 @@ async fn handle_request(
         *out.version_mut() = parts.version;
         *out.headers_mut() = parts.headers.clone();
         strip_hop_by_hop(out.headers_mut());
+
+        out.headers_mut().remove("x-proxy-timestamp");
+        out.headers_mut().remove("x-proxy-signature");
+
+        if let Some(secret) = &router.secret {
+            let ts = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let path_query = parts.uri.path_and_query().map_or("/", |p| p.as_str());
+            let sig = sign(secret.as_bytes(), ts, parts.method.as_str(), path_query);
+
+            out.headers_mut()
+                .insert("x-proxy-timestamp", HeaderValue::from(ts));
+            if let Ok(value) = HeaderValue::from_str(&sig) {
+                out.headers_mut().insert("x-proxy-signature", value);
+            }
+        }
 
         for (name, value) in extra_headers {
             out.headers_mut().insert(name.clone(), value.clone());
@@ -268,4 +291,10 @@ fn strip_hop_by_hop(headers: &mut HeaderMap) {
     ] {
         headers.remove(name);
     }
+}
+
+fn sign(secret: &[u8], timestamp: u64, method: &str, path: &str) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret).expect("HMAC accepts a key of any length");
+    mac.update(format!("{timestamp}\n{method}\n{path}").as_bytes());
+    hex::encode(mac.finalize().into_bytes())
 }
