@@ -7,6 +7,7 @@ edition = "2024"
 anyhow = "1.0"
 arc-swap = "1"
 bytes = "1.12"
+governor = { version = "0.10", default-features = false, features = ["std", "dashmap", "quanta"] }
 hex = "0.4"
 hmac = "0.13"
 http-body-util = "0.1"

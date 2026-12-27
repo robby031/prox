@@ -1,5 +1,6 @@
 mod handler;
 mod headers;
+mod rate_limit;
 mod response;
 mod router;
 mod sign;
@@ -23,6 +24,10 @@ use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
+
+const ACCEPT_RETRY_DELAY: Duration = Duration::from_secs(100);
+const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub async fn run(
     listen_addr: &str,
@@ -52,7 +57,7 @@ pub async fn run(
             Ok(conn) => conn,
             Err(e) => {
                 tracing::warn!("failed accept: {e}");
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                tokio::time::sleep(ACCEPT_RETRY_DELAY).await;
                 continue;
             }
         };
@@ -65,7 +70,7 @@ pub async fn run(
             let _permit = permit;
             match tls {
                 Some(acceptor) => {
-                    match timeout(Duration::from_secs(5), acceptor.accept(stream)).await {
+                    match timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
                         Ok(Ok(s)) => serve_conn(s, router, peer.ip(), "https", shutdown).await,
                         Ok(Err(e)) => tracing::warn!("TLS handshake failed: {e}"),
                         Err(_) => tracing::warn!("TLS handshake timeout"),
@@ -99,7 +104,7 @@ async fn serve_conn<S>(
     let service = service_fn(move |req| access_log(router.load_full(), req, ip, proto));
     let conn = http1::Builder::new()
         .timer(TokioTimer::new())
-        .header_read_timeout(Duration::from_secs(10))
+        .header_read_timeout(HEADER_READ_TIMEOUT)
         .serve_connection(TokioIo::new(stream), service)
         .with_upgrades();
     tokio::pin!(conn);

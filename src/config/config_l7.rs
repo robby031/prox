@@ -14,6 +14,7 @@ pub struct L7Config {
     pub routes: Vec<RouteConfig>,
     #[serde(default)]
     pub headers: HashMap<String, String>,
+    pub rate_limit: Option<RateLimitConfig>,
     pub tls: Option<TlsConfig>,
     #[serde(default = "default_max_connections")]
     pub max_connections: usize,
@@ -38,6 +39,12 @@ pub struct TlsConfig {
     pub key: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct RateLimitConfig {
+    pub requests_per_second: u32,
+    pub burst: u32,
+}
+
 fn default_max_attempt() -> usize {
     2
 }
@@ -54,7 +61,20 @@ impl L7Config {
         );
         ensure!(self.timeout_ms > 0, "config.l7.timeout_ms must be > 0");
         ensure!(self.max_attempt > 0, "config.l7.max_attempt must be > 0");
-
+        if let Some(rate_limit) = &self.rate_limit {
+            ensure!(
+                rate_limit.requests_per_second > 0,
+                "config.l7.rate_limit.requests_per_second must be > 0"
+            );
+            ensure!(
+                rate_limit.requests_per_second <= 1_000_000_000,
+                "config.l7.rate_limit.requests_per_second must be <= 1000000000"
+            );
+            ensure!(
+                rate_limit.burst > 0,
+                "config.l7.rate_limit.burst must be > 0"
+            );
+        }
         for route in &self.routes {
             let p = &route.prefix;
             ensure!(p.starts_with('/'), "route prefix must start with '/': {p}");
@@ -63,5 +83,21 @@ impl L7Config {
             ensure!(route.max_attempt > 0, "route {p}: max_attempt must be > 0");
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_invalid_rate_limit_config() {
+        for (rate, burst) in [(0, 1), (1_000_000_001, 1), (1, 0)] {
+            let config: L7Config = toml::from_str(&format!(
+                "listen_addr = '127.0.0.1:8080'\nbackends = ['127.0.0.1:3000']\n[rate_limit]\nrequests_per_second = {rate}\nburst = {burst}"
+            ))
+            .unwrap();
+            assert!(config.validate().is_err());
+        }
     }
 }

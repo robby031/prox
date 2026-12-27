@@ -1,7 +1,7 @@
 use anyhow::Result;
 use http_body_util::{BodyExt, Empty};
 use hyper::body::{Body as _, Bytes, Incoming};
-use hyper::header::{CONNECTION, HeaderValue, UPGRADE};
+use hyper::header::{CONNECTION, HeaderValue, RETRY_AFTER, UPGRADE};
 use hyper::{Method, Request, Response, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
 use std::convert::Infallible;
@@ -15,6 +15,10 @@ use crate::proxy::proxy_l7::response::{RespBody, text_response};
 
 #[derive(Clone)]
 struct Backend(String);
+
+const WS_CONNECTION_UPGRADE: HeaderValue = HeaderValue::from_static("upgrade");
+const WS_UPGRADE_PROTOCOL: HeaderValue = HeaderValue::from_static("websocket");
+const HEADER_PROX: HeaderValue = HeaderValue::from_static("prox");
 
 pub async fn access_log(
     router: Arc<L7Router>,
@@ -31,7 +35,16 @@ pub async fn access_log(
         .name()
         .to_string();
 
-    let res = handle_request(router, req, client_ip, proto).await?;
+    let res = match router.check_rate_limit(client_ip) {
+        Ok(()) => handle_request(router, req, client_ip, proto).await?,
+        Err(seconds) => {
+            let mut response = text_response(StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded");
+            response
+                .headers_mut()
+                .insert(RETRY_AFTER, HeaderValue::from(seconds));
+            response
+        }
+    };
 
     metrics::counter!("prox_http_requests_total", "pool" => pool.clone(), "status" => res.status().as_u16().to_string()).increment(1);
     metrics::histogram!("prox_http_request_duration_seconds", "pool" => pool.clone())
@@ -110,10 +123,8 @@ async fn handle_request(
         );
 
         if is_ws {
-            out.headers_mut()
-                .insert(CONNECTION, HeaderValue::from_static("upgrade"));
-            out.headers_mut()
-                .insert(UPGRADE, HeaderValue::from_static("websocket"));
+            out.headers_mut().insert(CONNECTION, WS_CONNECTION_UPGRADE);
+            out.headers_mut().insert(UPGRADE, WS_UPGRADE_PROTOCOL);
         }
 
         match timeout(req_timeout, router.client.request(out)).await {
@@ -141,8 +152,7 @@ async fn handle_request(
             Ok(Ok(mut res)) => {
                 strip_hop_by_hop(res.headers_mut());
                 res.extensions_mut().insert(Backend(addr.to_string()));
-                res.headers_mut()
-                    .insert(X_PROXY, HeaderValue::from_static("prox"));
+                res.headers_mut().insert(X_PROXY, HEADER_PROX);
                 return Ok(res.map(|b| b.boxed()));
             }
             Ok(Err(err)) => {

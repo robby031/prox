@@ -1,7 +1,8 @@
-use crate::config::config_l7::RouteConfig;
+use crate::config::config_l7::{RateLimitConfig, RouteConfig};
 use crate::lb::health;
 use crate::lb::round_robin::RoundRobin;
 use crate::proxy::proxy_l7::parse_headers;
+use crate::proxy::proxy_l7::rate_limit::RateLimit;
 use crate::proxy::proxy_l7::response::HttpClient;
 
 use anyhow::Result;
@@ -9,6 +10,7 @@ use hyper::header::{HOST, HeaderMap};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::JoinHandle;
@@ -31,6 +33,7 @@ pub struct L7Router {
     fallback_headers: HeaderMap,
     pub secret: Option<String>,
     pub client: HttpClient,
+    rate_limit: Option<RateLimit>,
     health_tasks: Vec<JoinHandle<()>>,
 }
 
@@ -41,6 +44,7 @@ impl L7Router {
         fallback_timeout_ms: u64,
         fallback_max_attempt: usize,
         fallback_headers: HashMap<String, String>,
+        rate_limit_cfg: Option<RateLimitConfig>,
         secret: Option<String>,
     ) -> Result<Self> {
         let mut routes = routes_cfg
@@ -55,13 +59,14 @@ impl L7Router {
                     .as_ref()
                     .map_or_else(|| r.prefix.clone(), |host| format!("{host}{}", r.prefix));
                 let lb = Arc::new(RoundRobin::new(name, r.backends, r.timeout_ms));
+                let timeout = Duration::from_millis(r.timeout_ms);
 
                 Ok(RoutePool {
                     headers,
                     lb,
                     prefix: r.prefix,
                     host,
-                    timeout: Duration::from_millis(r.timeout_ms),
+                    timeout: timeout,
                     max_attempt: r.max_attempt,
                 })
             })
@@ -74,7 +79,10 @@ impl L7Router {
                 .then_with(|| b.prefix.len().cmp(&a.prefix.len()))
         });
 
+        let fallback_timeout = Duration::from_millis(fallback_timeout_ms);
         let fallback_headers = parse_headers(&fallback_headers)?;
+        let client = Client::builder(TokioExecutor::new()).build_http();
+        let rate_limit = rate_limit_cfg.map(RateLimit::new);
         let mut health_tasks = vec![health::spawn(Arc::clone(&fallback))];
         health_tasks.extend(
             routes
@@ -85,19 +93,29 @@ impl L7Router {
         Ok(Self {
             routes,
             fallback,
-            fallback_timeout: Duration::from_millis(fallback_timeout_ms),
+            fallback_timeout,
             fallback_max_attempt: fallback_max_attempt,
             fallback_headers,
             secret: secret,
-            client: Client::builder(TokioExecutor::new()).build_http(),
+            client: client,
+            rate_limit,
             health_tasks,
         })
     }
 
-    pub fn stop_health(&self) {
+    pub fn stop_tasks(&self) {
         for task in &self.health_tasks {
             task.abort();
         }
+        if let Some(rate_limit) = &self.rate_limit {
+            rate_limit.stop();
+        }
+    }
+
+    pub fn check_rate_limit(&self, ip: IpAddr) -> std::result::Result<(), u64> {
+        self.rate_limit
+            .as_ref()
+            .map_or(Ok(()), |limit| limit.check(ip))
     }
 
     pub fn select_pool(
@@ -139,7 +157,7 @@ fn host_name(value: &str) -> &str {
 
 impl Drop for L7Router {
     fn drop(&mut self) {
-        self.stop_health();
+        self.stop_tasks();
     }
 }
 
@@ -187,7 +205,7 @@ mod tests {
             route(Some(""), "/public"),
         ];
         let fallback = Arc::new(RoundRobin::new("l7", vec!["127.0.0.1:1".into()], 100));
-        let router = L7Router::new(routes, fallback, 100, 1, HashMap::new(), None).unwrap();
+        let router = L7Router::new(routes, fallback, 100, 1, HashMap::new(), None, None).unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(HOST, "API.LOCALHOST:8080".parse().unwrap());
 
@@ -220,9 +238,10 @@ mod tests {
             max_attempt: 1,
             headers: HashMap::new(),
         };
-        let router = L7Router::new(vec![route], fallback, 100, 1, HashMap::new(), None).unwrap();
+        let router =
+            L7Router::new(vec![route], fallback, 100, 1, HashMap::new(), None, None).unwrap();
 
-        router.stop_health();
+        router.stop_tasks();
         for task in &router.health_tasks {
             for _ in 0..10 {
                 if task.is_finished() {

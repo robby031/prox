@@ -16,6 +16,10 @@ key = "key.pem"
 [config.l7.headers]
 x-forwarded-proto = "http"
 
+# [config.l7.rate_limit]
+# requests_per_second = 50
+# burst = 100
+
 [[config.l7.routes]]
 prefix = "/api"
 host = "api.localhost"                         # opsional, tanpa host cocok untuk semua domain

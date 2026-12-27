@@ -119,7 +119,7 @@ async fn main() -> Result<()> {
                 }
             }
             if let (Some(router), Some(next)) = (&reload_l7, next_router) {
-                router.swap(next).stop_health();
+                router.swap(next).stop_tasks();
             }
             if reload_l4.is_some() != updated.l4.is_some()
                 || reload_l7.is_some() != updated.l7.is_some()
@@ -132,7 +132,7 @@ async fn main() -> Result<()> {
             task.abort();
         }
         if let Some(router) = reload_l7 {
-            router.load().stop_health();
+            router.load().stop_tasks();
         }
     });
 
@@ -171,6 +171,7 @@ fn build_router(l7: &config::config_l7::L7Config, secret: Option<String>) -> Res
         l7.timeout_ms,
         l7.max_attempt,
         l7.headers.clone(),
+        l7.rate_limit.clone(),
         secret,
     )?))
 }
