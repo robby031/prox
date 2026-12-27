@@ -25,7 +25,7 @@ pub async fn run(
         let (mut client, _) = match accepted {
             Ok(conn) => conn,
             Err(e) => {
-                eprintln!("failed accept: {e}");
+                tracing::warn!("failed accept: {e}");
                 sleep(Duration::from_millis(100)).await;
                 continue;
             }
@@ -40,7 +40,7 @@ pub async fn run(
                         println!("Error copying data: {e}");
                     }
                 }
-                Err(e) => eprintln!("{e}"),
+                Err(e) => tracing::warn!("{e}"),
             }
         });
     }
@@ -51,7 +51,7 @@ pub async fn run(
         .await
         .is_err()
     {
-        eprintln!("L4: time limit expired, remaining connections terminated");
+        tracing::warn!("L4: time limit expired, remaining connections terminated");
     }
     Ok(())
 }

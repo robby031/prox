@@ -137,7 +137,7 @@ pub async fn run(
         let (stream, peer) = match accepted {
             Ok(conn) => conn,
             Err(e) => {
-                eprintln!("failed accept: {e}");
+                tracing::warn!("failed accept: {e}");
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 continue;
             }
@@ -152,8 +152,8 @@ pub async fn run(
                 Some(acceptor) => {
                     match timeout(Duration::from_secs(5), acceptor.accept(stream)).await {
                         Ok(Ok(s)) => serve_conn(s, router, peer.ip(), "https", shutdown).await,
-                        Ok(Err(e)) => eprintln!("TLS handshake failed: {e}"),
-                        Err(_) => eprintln!("TLS handshake timeout"),
+                        Ok(Err(e)) => tracing::warn!("TLS handshake failed: {e}"),
+                        Err(_) => tracing::warn!("TLS handshake timeout"),
                     }
                 }
                 None => serve_conn(stream, router, peer.ip(), "http", shutdown).await,
@@ -166,7 +166,7 @@ pub async fn run(
         .await
         .is_err()
     {
-        eprintln!("L7: time limit expired, remaining connections terminated");
+        tracing::warn!("L7: time limit expired, remaining connections terminated");
     }
     Ok(())
 }
@@ -192,7 +192,7 @@ async fn serve_conn<S>(
         }
     };
     if let Err(err) = result {
-        eprintln!("L7 connection error: {err}");
+        tracing::warn!("L7 connection error: {err}");
     }
 }
 
@@ -327,13 +327,13 @@ async fn handle_request(
                 if err.is_connect() {
                     lb.mark_down(addr);
                 }
-                eprintln!(
+                tracing::warn!(
                     "L7 upstream error from {addr} (attempt {attempt}/{max_attempts}): {err}"
                 );
                 last_error = (StatusCode::BAD_GATEWAY, "upstream error");
             }
             Err(_) => {
-                eprintln!("L7 timeout from {addr} (attempt {attempt}/{max_attempts})");
+                tracing::warn!("L7 timeout from {addr} (attempt {attempt}/{max_attempts})");
                 last_error = (StatusCode::GATEWAY_TIMEOUT, "upstream timeout");
             }
         }
