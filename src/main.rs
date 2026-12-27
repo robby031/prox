@@ -7,7 +7,7 @@ use crate::lb::health;
 use anyhow::Result;
 use config::Config;
 use lb::round_robin::RoundRobin;
-use proxy::l7::L7Router;
+use proxy::proxy_l7::l7::L7Router;
 use std::sync::Arc;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::sync::CancellationToken;
@@ -36,7 +36,7 @@ async fn main() -> Result<()> {
 
             health::spawn(Arc::clone(&lb));
 
-            proxy::l4::run(&l4.listen_addr, lb, shutdown.clone()).await?;
+            proxy::proxy_l4::l4::run(&l4.listen_addr, lb, shutdown.clone()).await?;
         }
         anyhow::Ok(())
     };
@@ -59,10 +59,10 @@ async fn main() -> Result<()> {
 
             let tls = l7
                 .tls
-                .map(|t| proxy::tls::load(&t.cert, &t.key))
+                .map(|t| proxy::proxy_l7::tls::load(&t.cert, &t.key))
                 .transpose()?;
 
-            proxy::l7::run(&l7.listen_addr, router, tls, shutdown.clone()).await?;
+            proxy::proxy_l7::l7::run(&l7.listen_addr, router, tls, shutdown.clone()).await?;
         }
         anyhow::Ok(())
     };

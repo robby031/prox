@@ -1,7 +1,7 @@
 use crate::config::config_l7::RouteConfig;
 use crate::lb::health;
 use crate::lb::round_robin::RoundRobin;
-use crate::proxy::sign::sign;
+use crate::proxy::proxy_l7::sign::sign;
 use anyhow::{Context, Result};
 use http_body_util::Empty;
 use http_body_util::{BodyExt, Full, combinators::BoxBody};
