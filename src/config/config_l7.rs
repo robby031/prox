@@ -15,6 +15,8 @@ pub struct L7Config {
     #[serde(default)]
     pub headers: HashMap<String, String>,
     pub tls: Option<TlsConfig>,
+    #[serde(default = "default_max_connections")]
+    pub max_connections: usize,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -37,6 +39,10 @@ pub struct TlsConfig {
 
 fn default_max_attempt() -> usize {
     2
+}
+
+fn default_max_connections() -> usize {
+    1024
 }
 
 impl L7Config {

@@ -5,6 +5,7 @@ mod router;
 mod sign;
 pub mod tls;
 pub use router::L7Router;
+use tokio::sync::Semaphore;
 
 use crate::proxy::proxy_l7::handler::access_log;
 use anyhow::{Context, Result};
@@ -27,15 +28,23 @@ pub async fn run(
     router: Arc<L7Router>,
     tls: Option<TlsAcceptor>,
     shutdown: CancellationToken,
+    max_connections: usize,
 ) -> Result<()> {
     let listener = TcpListener::bind(listen_addr).await?;
     tracing::info!("L7 proxy listening on {listen_addr}");
     let tracker = TaskTracker::new();
+    let limit = Arc::new(Semaphore::new(max_connections));
 
     loop {
-        let accepted = tokio::select! {
+        let (accepted, permit) = tokio::select! {
             _ = shutdown.cancelled() => break,
-            res = listener.accept() => res,
+            res = async {
+                let permit = Arc::clone(&limit)
+                    .acquire_owned()
+                    .await
+                    .expect("semaphore is never closed");
+                (listener.accept().await, permit)
+            } => res,
         };
 
         let (stream, peer) = match accepted {
@@ -52,6 +61,7 @@ pub async fn run(
         let tls = tls.clone();
 
         tracker.spawn(async move {
+            let _permit = permit;
             match tls {
                 Some(acceptor) => {
                     match timeout(Duration::from_secs(5), acceptor.accept(stream)).await {
@@ -64,6 +74,7 @@ pub async fn run(
             }
         });
     }
+
     drop(listener);
     tracker.close();
     if tokio::time::timeout(Duration::from_secs(10), tracker.wait())

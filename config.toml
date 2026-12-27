@@ -7,6 +7,7 @@ timeout_ms = 2000
 listen_addr = "0.0.0.0:8080"
 backends = ["127.0.0.1:3001", "127.0.0.1:3002"]
 # timeout_ms = 10000 
+# max_connections = 1
 
 [config.l7.tls]
 cert = "cert.pem"

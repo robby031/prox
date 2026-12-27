@@ -62,7 +62,14 @@ async fn main() -> Result<()> {
                 .map(|t| proxy::proxy_l7::tls::load(&t.cert, &t.key))
                 .transpose()?;
 
-            proxy::proxy_l7::run(&l7.listen_addr, router, tls, shutdown.clone()).await?;
+            proxy::proxy_l7::run(
+                &l7.listen_addr,
+                router,
+                tls,
+                shutdown.clone(),
+                l7.max_connections,
+            )
+            .await?;
         }
         anyhow::Ok(())
     };
