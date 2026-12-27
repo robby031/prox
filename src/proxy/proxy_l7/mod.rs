@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use http_body_util::Empty;
 use http_body_util::{BodyExt, Full, combinators::BoxBody};
 use hyper::body::{Body as _, Bytes, Incoming};
-use hyper::header::{HeaderMap, HeaderName, HeaderValue};
+use hyper::header::{CONNECTION, HeaderMap, HeaderName, HeaderValue, UPGRADE};
 use hyper::http::request::Parts;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
@@ -22,7 +22,7 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite, copy_bidirectional};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
@@ -181,10 +181,12 @@ async fn serve_conn<S>(
     proto: &'static str,
     shutdown: CancellationToken,
 ) where
-    S: AsyncRead + AsyncWrite + Unpin,
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let service = service_fn(move |req| access_log(Arc::clone(&router), req, ip, proto));
-    let conn = http1::Builder::new().serve_connection(TokioIo::new(stream), service);
+    let conn = http1::Builder::new()
+        .serve_connection(TokioIo::new(stream), service)
+        .with_upgrades();
     tokio::pin!(conn);
 
     let result = tokio::select! {
@@ -276,6 +278,13 @@ async fn handle_request(
     client_ip: std::net::IpAddr,
     proto: &'static str,
 ) -> Result<Response<RespBody>, Infallible> {
+    let mut req = req;
+    let is_ws = req
+        .headers()
+        .get(UPGRADE)
+        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"));
+    let mut client_upgrade = is_ws.then(|| hyper::upgrade::on(&mut req));
+
     let (parts, body) = req.into_parts();
     let path = parts.uri.path();
     let (lb, req_timeout, pool_max_attempt, extra_headers) = router.select_pool(path);
@@ -318,7 +327,35 @@ async fn handle_request(
             router.secret.as_deref(),
         );
 
+        if is_ws {
+            out.headers_mut()
+                .insert(CONNECTION, HeaderValue::from_static("upgrade"));
+            out.headers_mut()
+                .insert(UPGRADE, HeaderValue::from_static("websocket"));
+        }
+
         match timeout(req_timeout, router.client.request(out)).await {
+            Ok(Ok(mut res)) if is_ws && res.status() == StatusCode::SWITCHING_PROTOCOLS => {
+                let backend_upgrade = hyper::upgrade::on(&mut res);
+                if let Some(client_upgrade) = client_upgrade.take() {
+                    tokio::spawn(async move {
+                        match tokio::try_join!(client_upgrade, backend_upgrade) {
+                            Ok((client, backend)) => {
+                                let mut client = TokioIo::new(client);
+                                let mut backend = TokioIo::new(backend);
+                                if let Err(e) = copy_bidirectional(&mut client, &mut backend).await
+                                {
+                                    tracing::warn!("websocket terputus: {e}");
+                                }
+                            }
+                            Err(e) => tracing::warn!("websocket upgrade gagal: {e}"),
+                        }
+                    });
+                }
+                res.extensions_mut().insert(Backend(addr.to_string()));
+                return Ok(res.map(|b| b.boxed()));
+            }
+
             Ok(Ok(mut res)) => {
                 strip_hop_by_hop(res.headers_mut());
                 res.extensions_mut().insert(Backend(addr.to_string()));
