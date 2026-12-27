@@ -5,7 +5,7 @@ use crate::proxy::proxy_l7::parse_headers;
 use crate::proxy::proxy_l7::response::HttpClient;
 
 use anyhow::Result;
-use hyper::header::HeaderMap;
+use hyper::header::{HOST, HeaderMap};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use std::collections::HashMap;
@@ -16,6 +16,7 @@ use tokio::task::JoinHandle;
 #[derive(Clone)]
 struct RoutePool {
     prefix: String,
+    host: Option<String>,
     lb: Arc<RoundRobin>,
     timeout: Duration,
     max_attempt: usize,
@@ -46,20 +47,32 @@ impl L7Router {
             .into_iter()
             .map(|r| {
                 let headers = parse_headers(&r.headers)?;
-                let lb = Arc::new(RoundRobin::new(r.prefix.clone(), r.backends, r.timeout_ms));
+                let host = r
+                    .host
+                    .map(|host| host.trim().to_ascii_lowercase())
+                    .filter(|host| !host.is_empty());
+                let name = host
+                    .as_ref()
+                    .map_or_else(|| r.prefix.clone(), |host| format!("{host}{}", r.prefix));
+                let lb = Arc::new(RoundRobin::new(name, r.backends, r.timeout_ms));
 
                 Ok(RoutePool {
                     headers,
                     lb,
                     prefix: r.prefix,
+                    host,
                     timeout: Duration::from_millis(r.timeout_ms),
                     max_attempt: r.max_attempt,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
 
-        // Prefix terpanjang di depan biar matching akurat.
-        routes.sort_by(|a, b| b.prefix.len().cmp(&a.prefix.len()));
+        routes.sort_by(|a, b| {
+            b.host
+                .is_some()
+                .cmp(&a.host.is_some())
+                .then_with(|| b.prefix.len().cmp(&a.prefix.len()))
+        });
 
         let fallback_headers = parse_headers(&fallback_headers)?;
         let mut health_tasks = vec![health::spawn(Arc::clone(&fallback))];
@@ -87,9 +100,22 @@ impl L7Router {
         }
     }
 
-    pub fn select_pool(&self, path: &str) -> (&Arc<RoundRobin>, Duration, usize, &HeaderMap) {
+    pub fn select_pool(
+        &self,
+        path: &str,
+        headers: &HeaderMap,
+    ) -> (&Arc<RoundRobin>, Duration, usize, &HeaderMap) {
+        let host = headers
+            .get(HOST)
+            .and_then(|value| value.to_str().ok())
+            .map(host_name);
         for route in &self.routes {
-            if prefix_matches(path, &route.prefix) {
+            if route
+                .host
+                .as_deref()
+                .is_none_or(|expected| host.is_some_and(|host| host.eq_ignore_ascii_case(expected)))
+                && prefix_matches(path, &route.prefix)
+            {
                 return (&route.lb, route.timeout, route.max_attempt, &route.headers);
             }
         }
@@ -99,6 +125,15 @@ impl L7Router {
             self.fallback_max_attempt,
             &self.fallback_headers,
         )
+    }
+}
+
+fn host_name(value: &str) -> &str {
+    let value = value.trim();
+    if value.starts_with('[') {
+        value.find(']').map_or(value, |end| &value[..=end])
+    } else {
+        value.split_once(':').map_or(value, |(host, _)| host)
     }
 }
 
@@ -126,11 +161,60 @@ mod tests {
         assert!(prefix_matches("/apapun", "/"));
     }
 
+    #[test]
+    fn host_name_ignores_port() {
+        assert_eq!(host_name("API.Localhost:8080"), "API.Localhost");
+        assert_eq!(host_name("[::1]:8080"), "[::1]");
+    }
+
+    #[tokio::test]
+    async fn host_routes_win_before_generic_routes() {
+        let route = |host: Option<&str>, prefix: &str| RouteConfig {
+            prefix: prefix.into(),
+            host: host.map(str::to_string),
+            backends: vec!["127.0.0.1:1".into()],
+            timeout_ms: 100,
+            max_attempt: 1,
+            headers: HashMap::new(),
+        };
+        let routes = vec![
+            route(None, "/"),
+            route(None, "/api"),
+            route(None, "/api/deep"),
+            route(Some("api.localhost"), "/"),
+            route(Some("api.localhost"), "/api"),
+            route(Some("other.localhost"), "/"),
+            route(Some(""), "/public"),
+        ];
+        let fallback = Arc::new(RoundRobin::new("l7", vec!["127.0.0.1:1".into()], 100));
+        let router = L7Router::new(routes, fallback, 100, 1, HashMap::new(), None).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(HOST, "API.LOCALHOST:8080".parse().unwrap());
+
+        assert_eq!(
+            router.select_pool("/api/test", &headers).0.name(),
+            "api.localhost/api"
+        );
+        assert_eq!(
+            router.select_pool("/api/deep", &headers).0.name(),
+            "api.localhost/api"
+        );
+        assert_eq!(
+            router.select_pool("/other", &headers).0.name(),
+            "api.localhost/"
+        );
+        headers.insert(HOST, "unknown.localhost".parse().unwrap());
+        assert_eq!(router.select_pool("/api/test", &headers).0.name(), "/api");
+        assert_eq!(router.select_pool("/public", &headers).0.name(), "/public");
+        assert_eq!(router.select_pool("/other", &headers).0.name(), "/");
+    }
+
     #[tokio::test]
     async fn stopping_router_stops_pool_health_checks() {
         let fallback = Arc::new(RoundRobin::new("fallback", vec!["127.0.0.1:1".into()], 100));
         let route = RouteConfig {
             prefix: "/api".into(),
+            host: None,
             backends: vec!["127.0.0.1:2".into()],
             timeout_ms: 100,
             max_attempt: 1,

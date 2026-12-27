@@ -22,6 +22,7 @@ pub struct L7Config {
 #[derive(Debug, Clone, Deserialize)]
 pub struct RouteConfig {
     pub prefix: String,
+    pub host: Option<String>,
     pub backends: Vec<String>,
     #[serde(default = "super::default_timeout_ms")]
     pub timeout_ms: u64,

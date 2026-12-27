@@ -18,6 +18,7 @@ x-forwarded-proto = "http"
 
 [[config.l7.routes]]
 prefix = "/api"
+host = "api.localhost"                         # opsional, tanpa host cocok untuk semua domain
 backends = ["127.0.0.1:4001"]
 timeout_ms = 2000
 max_attempt = 3

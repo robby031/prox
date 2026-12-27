@@ -25,7 +25,11 @@ pub async fn access_log(
     let start = std::time::Instant::now();
     let method = req.method().clone();
     let path = req.uri().path().to_string(); // tanpa query, bisa berisi token
-    let pool = router.select_pool(&path).0.name().to_string();
+    let pool = router
+        .select_pool(&path, req.headers())
+        .0
+        .name()
+        .to_string();
 
     let res = handle_request(router, req, client_ip, proto).await?;
 
@@ -64,7 +68,8 @@ async fn handle_request(
 
     let (parts, body) = req.into_parts();
     let path = parts.uri.path();
-    let (lb, req_timeout, pool_max_attempt, extra_headers) = router.select_pool(path);
+    let (lb, req_timeout, pool_max_attempt, extra_headers) =
+        router.select_pool(path, &parts.headers);
 
     let is_idempotent = matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS);
     let max_attempts = if is_idempotent && body.is_end_stream() {

@@ -5,6 +5,7 @@ use hyper::{HeaderMap, header::HeaderValue};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
+const X_FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
 const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
 const X_PROXY_TIMESTAMP: HeaderName = HeaderName::from_static("x-proxy-timestamp");
 const X_PROXY_SIGNATURE: HeaderName = HeaderName::from_static("x-proxy-signature");
@@ -47,6 +48,7 @@ pub fn build_headers(
     secret: Option<&str>,
 ) -> HeaderMap {
     let mut headers = parts.headers.clone();
+    let original_host = parts.headers.get(hyper::header::HOST).cloned();
     strip_hop_by_hop(&mut headers);
 
     for (name, value) in extra {
@@ -54,6 +56,10 @@ pub fn build_headers(
     }
     if let Ok(host) = HeaderValue::from_str(addr) {
         headers.insert(hyper::header::HOST, host);
+    }
+    headers.remove(X_FORWARDED_HOST);
+    if let Some(host) = original_host {
+        headers.insert(X_FORWARDED_HOST, host);
     }
     if let Ok(ip) = HeaderValue::from_str(&client_ip.to_string()) {
         headers.append(X_FORWARDED_FOR, ip);
@@ -104,5 +110,27 @@ mod tests {
         assert_eq!(a, sign(b"s", 1, "GET", "/a"));
         assert_ne!(a, sign(b"s", 1, "GET", "/b"));
         assert_ne!(a, sign(b"lain", 1, "GET", "/a"));
+    }
+
+    #[test]
+    fn forwarded_host_uses_original_host() {
+        let request = hyper::Request::builder()
+            .uri("/")
+            .header(hyper::header::HOST, "API.Localhost:8080")
+            .header(X_FORWARDED_HOST, "spoofed.localhost")
+            .body(())
+            .unwrap();
+        let (parts, _) = request.into_parts();
+        let headers = build_headers(
+            &parts,
+            &HeaderMap::new(),
+            "127.0.0.1:3000",
+            "127.0.0.1".parse().unwrap(),
+            "http",
+            None,
+        );
+
+        assert_eq!(headers.get(hyper::header::HOST).unwrap(), "127.0.0.1:3000");
+        assert_eq!(headers.get(X_FORWARDED_HOST).unwrap(), "API.Localhost:8080");
     }
 }
