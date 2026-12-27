@@ -1,8 +1,8 @@
 use crate::config::config_l7::RouteConfig;
 use crate::lb::health;
 use crate::lb::round_robin::RoundRobin;
+use crate::proxy::proxy_l7::parse_headers;
 use crate::proxy::proxy_l7::response::HttpClient;
-use crate::proxy::proxy_l7::{parse_headers, prefix_matches};
 
 use anyhow::Result;
 use hyper::header::HeaderMap;
@@ -84,5 +84,24 @@ impl L7Router {
             self.fallback_max_attempt,
             &self.fallback_headers,
         )
+    }
+}
+
+pub fn prefix_matches(path: &str, prefix: &str) -> bool {
+    path.strip_prefix(prefix)
+        .is_some_and(|sisa| sisa.is_empty() || sisa.starts_with('/') || prefix.ends_with('/'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefix_matches_segment_boundary() {
+        assert!(prefix_matches("/api", "/api"));
+        assert!(prefix_matches("/api/users", "/api"));
+        assert!(!prefix_matches("/apixyz", "/api"));
+        assert!(!prefix_matches("/", "/api"));
+        assert!(prefix_matches("/apapun", "/"));
     }
 }

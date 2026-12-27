@@ -79,3 +79,30 @@ pub fn build_headers(
 
     headers
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hop_by_hop_removed() {
+        let mut h = HeaderMap::new();
+        h.insert("connection", HeaderValue::from_static("x-rahasia"));
+        h.insert("x-rahasia", HeaderValue::from_static("123"));
+        h.insert("x-biasa", HeaderValue::from_static("ok"));
+
+        strip_hop_by_hop(&mut h);
+
+        assert!(!h.contains_key("connection"));
+        assert!(!h.contains_key("x-rahasia"));
+        assert!(h.contains_key("x-biasa"));
+    }
+
+    #[test]
+    fn signature_changes_when_input_changes() {
+        let a = sign(b"s", 1, "GET", "/a");
+        assert_eq!(a, sign(b"s", 1, "GET", "/a"));
+        assert_ne!(a, sign(b"s", 1, "GET", "/b"));
+        assert_ne!(a, sign(b"lain", 1, "GET", "/a"));
+    }
+}

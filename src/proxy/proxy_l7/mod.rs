@@ -6,12 +6,12 @@ mod sign;
 pub mod tls;
 pub use router::L7Router;
 
+use crate::proxy::proxy_l7::handler::access_log;
 use anyhow::{Context, Result};
 use hyper::header::{HeaderMap, HeaderName, HeaderValue};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
-
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,13 +21,6 @@ use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-
-use crate::proxy::proxy_l7::handler::access_log;
-
-fn prefix_matches(path: &str, prefix: &str) -> bool {
-    path.strip_prefix(prefix)
-        .is_some_and(|sisa| sisa.is_empty() || sisa.starts_with('/') || prefix.ends_with('/'))
-}
 
 pub async fn run(
     listen_addr: &str,
@@ -119,42 +112,4 @@ fn parse_headers(raw: &HashMap<String, String>) -> Result<HeaderMap> {
         map.insert(name, value);
     }
     Ok(map)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::proxy::proxy_l7::headers::strip_hop_by_hop;
-    use crate::proxy::proxy_l7::sign::sign;
-
-    #[test]
-    fn hop_by_hop_removed() {
-        let mut h = HeaderMap::new();
-        h.insert("connection", HeaderValue::from_static("x-rahasia"));
-        h.insert("x-rahasia", HeaderValue::from_static("123"));
-        h.insert("x-biasa", HeaderValue::from_static("ok"));
-
-        strip_hop_by_hop(&mut h);
-
-        assert!(!h.contains_key("connection"));
-        assert!(!h.contains_key("x-rahasia"));
-        assert!(h.contains_key("x-biasa"));
-    }
-
-    #[test]
-    fn signature_changes_when_input_changes() {
-        let a = sign(b"s", 1, "GET", "/a");
-        assert_eq!(a, sign(b"s", 1, "GET", "/a"));
-        assert_ne!(a, sign(b"s", 1, "GET", "/b"));
-        assert_ne!(a, sign(b"lain", 1, "GET", "/a"));
-    }
-
-    #[test]
-    fn prefix_matches_segment_boundary() {
-        assert!(prefix_matches("/api", "/api"));
-        assert!(prefix_matches("/api/users", "/api"));
-        assert!(!prefix_matches("/apixyz", "/api"));
-        assert!(!prefix_matches("/", "/api"));
-        assert!(prefix_matches("/apapun", "/"));
-    }
 }
