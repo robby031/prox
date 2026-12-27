@@ -1,0 +1,81 @@
+use crate::proxy::proxy_l7::sign::sign;
+use hyper::header::HeaderName;
+use hyper::http::request::Parts;
+use hyper::{HeaderMap, header::HeaderValue};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
+const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
+const X_PROXY_TIMESTAMP: HeaderName = HeaderName::from_static("x-proxy-timestamp");
+const X_PROXY_SIGNATURE: HeaderName = HeaderName::from_static("x-proxy-signature");
+pub const X_PROXY: HeaderName = HeaderName::from_static("x-proxy");
+
+pub fn strip_hop_by_hop(headers: &mut HeaderMap) {
+    let listed: Vec<HeaderName> = headers
+        .get_all(hyper::header::CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .filter_map(|name| name.trim().parse().ok())
+        .collect();
+
+    for name in listed {
+        headers.remove(name);
+    }
+
+    for name in [
+        "connection",
+        "keep-alive",
+        "proxy-connection",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+    ] {
+        headers.remove(name);
+    }
+}
+
+pub fn build_headers(
+    parts: &Parts,
+    extra: &HeaderMap,
+    addr: &str,
+    client_ip: std::net::IpAddr,
+    proto: &'static str,
+    secret: Option<&str>,
+) -> HeaderMap {
+    let mut headers = parts.headers.clone();
+    strip_hop_by_hop(&mut headers);
+
+    for (name, value) in extra {
+        headers.insert(name.clone(), value.clone());
+    }
+    if let Ok(host) = HeaderValue::from_str(addr) {
+        headers.insert(hyper::header::HOST, host);
+    }
+    if let Ok(ip) = HeaderValue::from_str(&client_ip.to_string()) {
+        headers.append(X_FORWARDED_FOR, ip);
+    }
+    headers.insert(X_FORWARDED_PROTO, HeaderValue::from_static(proto));
+
+    // Buang kiriman client agar tidak bisa dipalsukan.
+    headers.remove(X_PROXY_TIMESTAMP);
+    headers.remove(X_PROXY_SIGNATURE);
+
+    if let Some(secret) = secret {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let path_query = parts.uri.path_and_query().map_or("/", |p| p.as_str());
+        let sig = sign(secret.as_bytes(), ts, parts.method.as_str(), path_query);
+
+        headers.insert(X_PROXY_TIMESTAMP, HeaderValue::from(ts));
+        if let Ok(value) = HeaderValue::from_str(&sig) {
+            headers.insert(X_PROXY_SIGNATURE, value);
+        }
+    }
+
+    headers
+}

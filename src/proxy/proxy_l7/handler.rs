@@ -1,0 +1,156 @@
+use anyhow::Result;
+use http_body_util::{BodyExt, Empty};
+use hyper::body::{Body as _, Bytes, Incoming};
+use hyper::header::{CONNECTION, HeaderValue, UPGRADE};
+use hyper::{Method, Request, Response, StatusCode, Uri};
+use hyper_util::rt::TokioIo;
+use std::convert::Infallible;
+use std::sync::Arc;
+use tokio::io::copy_bidirectional;
+use tokio::time::timeout;
+
+use crate::proxy::proxy_l7::L7Router;
+use crate::proxy::proxy_l7::headers::{X_PROXY, build_headers, strip_hop_by_hop};
+use crate::proxy::proxy_l7::response::{RespBody, text_response};
+
+#[derive(Clone)]
+struct Backend(String);
+
+pub async fn access_log(
+    router: Arc<L7Router>,
+    req: Request<Incoming>,
+    client_ip: std::net::IpAddr,
+    proto: &'static str,
+) -> Result<Response<RespBody>, Infallible> {
+    let start = std::time::Instant::now();
+    let method = req.method().clone();
+    let path = req.uri().path().to_string(); // tanpa query, bisa berisi token
+    let pool = router.select_pool(&path).0.name().to_string();
+
+    let res = handle_request(router, req, client_ip, proto).await?;
+
+    let backend = res
+        .extensions()
+        .get::<Backend>()
+        .map_or("-", |b| b.0.as_str());
+    tracing::info!(
+        client = %client_ip,
+        %method,
+        path,
+        pool,
+        backend,
+        status = res.status().as_u16(),
+        ms = start.elapsed().as_millis() as u64,
+    );
+    Ok(res)
+}
+
+async fn handle_request(
+    router: Arc<L7Router>,
+    req: Request<Incoming>,
+    client_ip: std::net::IpAddr,
+    proto: &'static str,
+) -> Result<Response<RespBody>, Infallible> {
+    let mut req = req;
+    let is_ws = req
+        .headers()
+        .get(UPGRADE)
+        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"));
+    let mut client_upgrade = is_ws.then(|| hyper::upgrade::on(&mut req));
+
+    let (parts, body) = req.into_parts();
+    let path = parts.uri.path();
+    let (lb, req_timeout, pool_max_attempt, extra_headers) = router.select_pool(path);
+
+    let is_idempotent = matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS);
+    let max_attempts = if is_idempotent && body.is_end_stream() {
+        pool_max_attempt
+    } else {
+        1
+    };
+
+    let mut body = Some(body.boxed());
+    let mut last_error = (StatusCode::BAD_GATEWAY, "upstream error");
+    let path_query = parts.uri.path_and_query().map_or("/", |p| p.as_str());
+
+    for attempt in 1..=max_attempts {
+        let addr = lb.pick();
+        let Ok(uri) = format!("http://{addr}{path_query}").parse::<Uri>() else {
+            return Ok(text_response(
+                StatusCode::BAD_GATEWAY,
+                "invalid backend address",
+            ));
+        };
+
+        let out_body = body.take().unwrap_or_else(|| {
+            Empty::<Bytes>::new()
+                .map_err(|never| match never {})
+                .boxed()
+        });
+
+        let mut out = Request::new(out_body);
+        *out.method_mut() = parts.method.clone();
+        *out.uri_mut() = uri;
+        *out.headers_mut() = build_headers(
+            &parts,
+            extra_headers,
+            addr,
+            client_ip,
+            proto,
+            router.secret.as_deref(),
+        );
+
+        if is_ws {
+            out.headers_mut()
+                .insert(CONNECTION, HeaderValue::from_static("upgrade"));
+            out.headers_mut()
+                .insert(UPGRADE, HeaderValue::from_static("websocket"));
+        }
+
+        match timeout(req_timeout, router.client.request(out)).await {
+            Ok(Ok(mut res)) if is_ws && res.status() == StatusCode::SWITCHING_PROTOCOLS => {
+                let backend_upgrade = hyper::upgrade::on(&mut res);
+                if let Some(client_upgrade) = client_upgrade.take() {
+                    tokio::spawn(async move {
+                        match tokio::try_join!(client_upgrade, backend_upgrade) {
+                            Ok((client, backend)) => {
+                                let mut client = TokioIo::new(client);
+                                let mut backend = TokioIo::new(backend);
+                                if let Err(e) = copy_bidirectional(&mut client, &mut backend).await
+                                {
+                                    tracing::warn!("websocket terputus: {e}");
+                                }
+                            }
+                            Err(e) => tracing::warn!("websocket upgrade gagal: {e}"),
+                        }
+                    });
+                }
+                res.extensions_mut().insert(Backend(addr.to_string()));
+                return Ok(res.map(|b| b.boxed()));
+            }
+
+            Ok(Ok(mut res)) => {
+                strip_hop_by_hop(res.headers_mut());
+                res.extensions_mut().insert(Backend(addr.to_string()));
+                res.headers_mut()
+                    .insert(X_PROXY, HeaderValue::from_static("prox"));
+                return Ok(res.map(|b| b.boxed()));
+            }
+            Ok(Err(err)) => {
+                if err.is_connect() {
+                    lb.mark_down(addr);
+                }
+                tracing::warn!(
+                    "L7 upstream error from {addr} (attempt {attempt}/{max_attempts}): {err}"
+                );
+                last_error = (StatusCode::BAD_GATEWAY, "upstream error");
+            }
+            Err(_) => {
+                tracing::warn!("L7 timeout from {addr} (attempt {attempt}/{max_attempts})");
+                last_error = (StatusCode::GATEWAY_TIMEOUT, "upstream timeout");
+            }
+        }
+    }
+
+    Ok(text_response(last_error.0, last_error.1))
+}
