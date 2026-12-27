@@ -6,6 +6,7 @@ use http_body_util::Empty;
 use http_body_util::{BodyExt, Full, combinators::BoxBody};
 use hyper::body::{Body as _, Bytes, Incoming};
 use hyper::header::{HeaderMap, HeaderName, HeaderValue};
+use hyper::http::request::Parts;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode, Uri};
@@ -36,6 +37,12 @@ struct RoutePool {
     max_attempt: usize,
     headers: HeaderMap,
 }
+
+const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
+const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
+const X_PROXY: HeaderName = HeaderName::from_static("x-proxy");
+const X_PROXY_TIMESTAMP: HeaderName = HeaderName::from_static("x-proxy-timestamp");
+const X_PROXY_SIGNATURE: HeaderName = HeaderName::from_static("x-proxy-signature");
 
 pub struct L7Router {
     routes: Vec<RoutePool>,
@@ -184,6 +191,48 @@ async fn serve_conn<S>(
     }
 }
 
+fn build_headers(
+    parts: &Parts,
+    extra: &HeaderMap,
+    addr: &str,
+    client_ip: std::net::IpAddr,
+    proto: &'static str,
+    secret: Option<&str>,
+) -> HeaderMap {
+    let mut headers = parts.headers.clone();
+    strip_hop_by_hop(&mut headers);
+
+    for (name, value) in extra {
+        headers.insert(name.clone(), value.clone());
+    }
+    if let Ok(host) = HeaderValue::from_str(addr) {
+        headers.insert(hyper::header::HOST, host);
+    }
+    if let Ok(ip) = HeaderValue::from_str(&client_ip.to_string()) {
+        headers.append(X_FORWARDED_FOR, ip);
+    }
+    headers.insert(X_FORWARDED_PROTO, HeaderValue::from_static(proto));
+
+    // Buang kiriman client agar tidak bisa dipalsukan.
+    headers.remove(X_PROXY_TIMESTAMP);
+    headers.remove(X_PROXY_SIGNATURE);
+
+    if let Some(secret) = secret {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let path_query = parts.uri.path_and_query().map_or("/", |p| p.as_str());
+        let sig = sign(secret.as_bytes(), ts, parts.method.as_str(), path_query);
+
+        headers.insert(X_PROXY_TIMESTAMP, HeaderValue::from(ts));
+        if let Ok(value) = HeaderValue::from_str(&sig) {
+            headers.insert(X_PROXY_SIGNATURE, value);
+        }
+    }
+
+    headers
+}
+
 async fn handle_request(
     router: Arc<L7Router>,
     req: Request<Incoming>,
@@ -222,41 +271,20 @@ async fn handle_request(
         let mut out = Request::new(out_body);
         *out.method_mut() = parts.method.clone();
         *out.uri_mut() = uri;
-        *out.headers_mut() = parts.headers.clone();
-        strip_hop_by_hop(out.headers_mut());
-
-        for (name, value) in extra_headers {
-            out.headers_mut().insert(name.clone(), value.clone());
-        }
-        if let Ok(host) = HeaderValue::from_str(addr) {
-            out.headers_mut().insert(hyper::header::HOST, host);
-        }
-        if let Ok(ip) = HeaderValue::from_str(&client_ip.to_string()) {
-            out.headers_mut().append("x-forwarded-for", ip);
-        }
-
-        out.headers_mut().remove("x-proxy-timestamp");
-        out.headers_mut().remove("x-proxy-signature");
-        if let Some(secret) = &router.secret {
-            let ts = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs());
-            let sig = sign(secret.as_bytes(), ts, parts.method.as_str(), path_query);
-            out.headers_mut()
-                .insert("x-proxy-timestamp", HeaderValue::from(ts));
-            if let Ok(value) = HeaderValue::from_str(&sig) {
-                out.headers_mut().insert("x-proxy-signature", value);
-            }
-        }
-
-        out.headers_mut()
-            .insert("x-forwarded-proto", HeaderValue::from_static(proto));
+        *out.headers_mut() = build_headers(
+            &parts,
+            extra_headers,
+            addr,
+            client_ip,
+            proto,
+            router.secret.as_deref(),
+        );
 
         match timeout(req_timeout, router.client.request(out)).await {
             Ok(Ok(mut res)) => {
                 strip_hop_by_hop(res.headers_mut());
                 res.headers_mut()
-                    .insert("x-proxy", HeaderValue::from_static("prox"));
+                    .insert(X_PROXY, HeaderValue::from_static("prox"));
                 return Ok(res.map(|b| b.boxed()));
             }
             Ok(Err(err)) => {
