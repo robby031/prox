@@ -100,12 +100,7 @@ impl L7Router {
 
     fn select_pool(&self, path: &str) -> (&Arc<RoundRobin>, Duration, usize, &HeaderMap) {
         for route in &self.routes {
-            let is_match = path
-                .strip_prefix(route.prefix.as_str())
-                .is_some_and(|sisa| {
-                    sisa.is_empty() || sisa.starts_with('/') || route.prefix.ends_with('/')
-                });
-            if is_match {
+            if prefix_matches(path, &route.prefix) {
                 return (&route.lb, route.timeout, route.max_attempt, &route.headers);
             }
         }
@@ -116,6 +111,11 @@ impl L7Router {
             &self.fallback_headers,
         )
     }
+}
+
+fn prefix_matches(path: &str, prefix: &str) -> bool {
+    path.strip_prefix(prefix)
+        .is_some_and(|sisa| sisa.is_empty() || sisa.starts_with('/') || prefix.ends_with('/'))
 }
 
 pub async fn run(
@@ -392,5 +392,41 @@ fn strip_hop_by_hop(headers: &mut HeaderMap) {
         "upgrade",
     ] {
         headers.remove(name);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hop_by_hop_dibuang() {
+        let mut h = HeaderMap::new();
+        h.insert("connection", HeaderValue::from_static("x-rahasia"));
+        h.insert("x-rahasia", HeaderValue::from_static("123"));
+        h.insert("x-biasa", HeaderValue::from_static("ok"));
+
+        strip_hop_by_hop(&mut h);
+
+        assert!(!h.contains_key("connection"));
+        assert!(!h.contains_key("x-rahasia"));
+        assert!(h.contains_key("x-biasa"));
+    }
+
+    #[test]
+    fn signature_berubah_kalau_input_berubah() {
+        let a = sign(b"s", 1, "GET", "/a");
+        assert_eq!(a, sign(b"s", 1, "GET", "/a"));
+        assert_ne!(a, sign(b"s", 1, "GET", "/b"));
+        assert_ne!(a, sign(b"lain", 1, "GET", "/a"));
+    }
+
+    #[test]
+    fn prefix_hanya_cocok_di_batas_segmen() {
+        assert!(prefix_matches("/api", "/api"));
+        assert!(prefix_matches("/api/users", "/api"));
+        assert!(!prefix_matches("/apixyz", "/api"));
+        assert!(!prefix_matches("/", "/api"));
+        assert!(prefix_matches("/apapun", "/"));
     }
 }
