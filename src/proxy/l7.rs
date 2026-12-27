@@ -1,4 +1,5 @@
 use crate::config::config_l7::RouteConfig;
+use crate::lb::health;
 use crate::lb::round_robin::RoundRobin;
 use crate::proxy::sign::sign;
 use anyhow::{Context, Result};
@@ -67,7 +68,9 @@ impl L7Router {
             .map(|r| {
                 let headers = parse_headers(&r.headers)?;
                 let lb = Arc::new(RoundRobin::new(r.prefix.clone(), r.backends, r.timeout_ms));
-                crate::lb::health::spawn(Arc::clone(&lb));
+
+                health::spawn(Arc::clone(&lb));
+
                 Ok(RoutePool {
                     headers,
                     lb,
@@ -267,6 +270,7 @@ async fn handle_request(
                 .map_err(|never| match never {})
                 .boxed()
         });
+
         let mut out = Request::new(out_body);
         *out.method_mut() = parts.method.clone();
         *out.uri_mut() = uri;
