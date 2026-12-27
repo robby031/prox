@@ -18,8 +18,13 @@ impl RoundRobin {
     }
 
     pub fn new(name: impl Into<String>, backends: Vec<String>, timeout_ms: u64) -> Self {
+        let name = name.into();
+        for addr in &backends {
+            metrics::gauge!("prox_backend_up", "pool" => name.clone(), "backend" => addr.clone())
+                .set(1.0);
+        }
         Self {
-            name: name.into(),
+            name,
             healthy: backends.iter().map(|_| AtomicBool::new(true)).collect(),
             backends,
             counter: AtomicUsize::new(0),
@@ -33,6 +38,8 @@ impl RoundRobin {
                 timeout(self.timeout, TcpStream::connect(addr)).await,
                 Ok(Ok(_))
             );
+            metrics::gauge!("prox_backend_up", "pool" => self.name.clone(), "backend" => addr.clone())
+                .set(if up { 1.0 } else { 0.0 });
             if healthy.swap(up, Ordering::Relaxed) != up {
                 if up {
                     tracing::info!("{} Backend {addr} UP", self.name.to_uppercase());
@@ -56,6 +63,8 @@ impl RoundRobin {
     pub fn mark_down(&self, addr: &str) {
         for (backend, healthy) in self.backends.iter().zip(&self.healthy) {
             if backend == addr && healthy.swap(false, Ordering::Relaxed) {
+                metrics::gauge!("prox_backend_up", "pool" => self.name.clone(), "backend" => backend.clone())
+                    .set(0.0);
                 tracing::warn!("{} Backend {addr} DOWN", self.name.to_uppercase());
             }
         }

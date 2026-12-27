@@ -36,12 +36,16 @@ pub async fn run(
         tracker.spawn(async move {
             match lb.connect_next().await {
                 Ok((addr, mut backend)) => {
+                    metrics::counter!("prox_l4_connections_total", "pool" => lb.name().to_string(), "status" => "connected").increment(1);
                     tracing::info!("Connected to {addr}");
                     if let Err(e) = copy_bidirectional(&mut client, &mut backend).await {
                         tracing::warn!("Error copying data: {e}");
                     }
                 }
-                Err(e) => tracing::warn!("{e}"),
+                Err(e) => {
+                    metrics::counter!("prox_l4_connections_total", "pool" => lb.name().to_string(), "status" => "failed").increment(1);
+                    tracing::warn!("{e}");
+                }
             }
         });
     }

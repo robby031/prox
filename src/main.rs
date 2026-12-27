@@ -1,5 +1,6 @@
 mod config;
 mod lb;
+mod metrics_endpoint;
 mod proxy;
 mod telemetry;
 
@@ -18,6 +19,7 @@ async fn main() -> Result<()> {
     let _log_guard = telemetry::init();
 
     let cfg = Config::load("config.toml")?.config;
+    let metrics_handle = metrics_endpoint::init()?;
     let secret = std::env::var("PROX_SECRET").ok().filter(|s| !s.is_empty());
 
     let l4_pool = cfg.l4.as_ref().map(|l4| {
@@ -93,6 +95,9 @@ async fn main() -> Result<()> {
                     tracing::warn!("config.l7.max_connections changed; restart required");
                 }
             }
+            if initial_cfg.metrics.listen_addr != updated.metrics.listen_addr {
+                tracing::warn!("config.metrics.listen_addr changed; restart required");
+            }
 
             let next_router = match (&reload_l7, &updated.l7) {
                 (Some(_), Some(l7)) => match build_router(l7, secret.clone()) {
@@ -152,7 +157,9 @@ async fn main() -> Result<()> {
         anyhow::Ok(())
     };
 
-    tokio::try_join!(l4, l7)?;
+    let metrics = metrics_endpoint::run(&cfg.metrics.listen_addr, metrics_handle, shutdown.clone());
+
+    tokio::try_join!(l4, l7, metrics)?;
     Ok(())
 }
 

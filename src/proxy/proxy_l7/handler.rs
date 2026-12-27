@@ -29,6 +29,10 @@ pub async fn access_log(
 
     let res = handle_request(router, req, client_ip, proto).await?;
 
+    metrics::counter!("prox_http_requests_total", "pool" => pool.clone(), "status" => res.status().as_u16().to_string()).increment(1);
+    metrics::histogram!("prox_http_request_duration_seconds", "pool" => pool.clone())
+        .record(start.elapsed().as_secs_f64());
+
     let backend = res
         .extensions()
         .get::<Backend>()
@@ -118,10 +122,10 @@ async fn handle_request(
                                 let mut backend = TokioIo::new(backend);
                                 if let Err(e) = copy_bidirectional(&mut client, &mut backend).await
                                 {
-                                    tracing::warn!("websocket terputus: {e}");
+                                    tracing::warn!("websocket disconnected: {e}");
                                 }
                             }
-                            Err(e) => tracing::warn!("websocket upgrade gagal: {e}"),
+                            Err(e) => tracing::warn!("websocket upgrade failed: {e}"),
                         }
                     });
                 }
