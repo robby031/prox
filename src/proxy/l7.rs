@@ -400,7 +400,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hop_by_hop_dibuang() {
+    fn hop_by_hop_removed() {
         let mut h = HeaderMap::new();
         h.insert("connection", HeaderValue::from_static("x-rahasia"));
         h.insert("x-rahasia", HeaderValue::from_static("123"));
@@ -414,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn signature_berubah_kalau_input_berubah() {
+    fn signature_changes_when_input_changes() {
         let a = sign(b"s", 1, "GET", "/a");
         assert_eq!(a, sign(b"s", 1, "GET", "/a"));
         assert_ne!(a, sign(b"s", 1, "GET", "/b"));
@@ -422,7 +422,7 @@ mod tests {
     }
 
     #[test]
-    fn prefix_hanya_cocok_di_batas_segmen() {
+    fn prefix_matches_segment_boundary() {
         assert!(prefix_matches("/api", "/api"));
         assert!(prefix_matches("/api/users", "/api"));
         assert!(!prefix_matches("/apixyz", "/api"));

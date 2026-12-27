@@ -93,3 +93,28 @@ impl RoundRobin {
         Err(anyhow!("Your all backend offline"))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lb() -> RoundRobin {
+        RoundRobin::new("test", vec!["a:1".into(), "b:2".into()], 100)
+    }
+
+    #[test]
+    fn pick_turns() {
+        let lb = lb();
+        assert_eq!(lb.pick(), "a:1");
+        assert_eq!(lb.pick(), "b:2");
+        assert_eq!(lb.pick(), "a:1");
+    }
+
+    #[test]
+    fn pick_skip_down() {
+        let lb = lb();
+        lb.mark_down("a:1");
+        assert_eq!(lb.pick(), "b:2");
+        assert_eq!(lb.pick(), "b:2");
+    }
+}
