@@ -1,5 +1,6 @@
 use crate::lb::round_robin::RoundRobin;
 use anyhow::Result;
+use arc_swap::ArcSwap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::copy_bidirectional;
@@ -10,7 +11,7 @@ use tokio_util::task::TaskTracker;
 
 pub async fn run(
     listen_addr: &str,
-    lb: Arc<RoundRobin>,
+    lb: Arc<ArcSwap<RoundRobin>>,
     shutdown: CancellationToken,
 ) -> Result<()> {
     let listener = TcpListener::bind(listen_addr).await?;
@@ -31,7 +32,7 @@ pub async fn run(
             }
         };
 
-        let lb = Arc::clone(&lb);
+        let lb = lb.load_full();
         tracker.spawn(async move {
             match lb.connect_next().await {
                 Ok((addr, mut backend)) => {

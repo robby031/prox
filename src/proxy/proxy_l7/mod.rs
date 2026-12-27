@@ -5,10 +5,10 @@ mod router;
 mod sign;
 pub mod tls;
 pub use router::L7Router;
-use tokio::sync::Semaphore;
 
 use crate::proxy::proxy_l7::handler::access_log;
 use anyhow::{Context, Result};
+use arc_swap::ArcSwap;
 use hyper::header::{HeaderMap, HeaderName, HeaderValue};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
@@ -25,7 +26,7 @@ use tokio_util::task::TaskTracker;
 
 pub async fn run(
     listen_addr: &str,
-    router: Arc<L7Router>,
+    router: Arc<ArcSwap<L7Router>>,
     tls: Option<TlsAcceptor>,
     shutdown: CancellationToken,
     max_connections: usize,
@@ -88,14 +89,14 @@ pub async fn run(
 
 async fn serve_conn<S>(
     stream: S,
-    router: Arc<L7Router>,
+    router: Arc<ArcSwap<L7Router>>,
     ip: std::net::IpAddr,
     proto: &'static str,
     shutdown: CancellationToken,
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let service = service_fn(move |req| access_log(Arc::clone(&router), req, ip, proto));
+    let service = service_fn(move |req| access_log(router.load_full(), req, ip, proto));
     let conn = http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(Duration::from_secs(10))

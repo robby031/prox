@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0"
+arc-swap = "1"
 bytes = "1.12"
 hex = "0.4"
 hmac = "0.13"

@@ -5,6 +5,7 @@ mod telemetry;
 
 use crate::lb::health;
 use anyhow::Result;
+use arc_swap::ArcSwap;
 use config::Config;
 use lb::round_robin::RoundRobin;
 use proxy::proxy_l7::L7Router;
@@ -17,6 +18,28 @@ async fn main() -> Result<()> {
     telemetry::init();
 
     let cfg = Config::load("config.toml")?.config;
+    let secret = std::env::var("PROX_SECRET").ok().filter(|s| !s.is_empty());
+
+    let l4_pool = cfg.l4.as_ref().map(|l4| {
+        Arc::new(ArcSwap::from_pointee(RoundRobin::new(
+            "l4",
+            l4.backends.clone(),
+            l4.timeout_ms,
+        )))
+    });
+    let mut l4_health = l4_pool.as_ref().map(|pool| health::spawn(pool.load_full()));
+
+    let l7_router = cfg
+        .l7
+        .as_ref()
+        .map(|l7| build_router(l7, secret.clone()).map(|router| Arc::new(ArcSwap::from(router))))
+        .transpose()?;
+    let tls = cfg
+        .l7
+        .as_ref()
+        .and_then(|l7| l7.tls.as_ref())
+        .map(|tls| proxy::proxy_l7::tls::load(&tls.cert, &tls.key))
+        .transpose()?;
 
     let shutdown = CancellationToken::new();
     let mut sigterm = signal(SignalKind::terminate())?;
@@ -30,38 +53,93 @@ async fn main() -> Result<()> {
         trigger.cancel();
     });
 
+    let mut sighup = signal(SignalKind::hangup())?;
+    let reload_shutdown = shutdown.clone();
+    let reload_l4 = l4_pool.clone();
+    let reload_l7 = l7_router.clone();
+    let initial_cfg = cfg.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = reload_shutdown.cancelled() => break,
+                received = sighup.recv() => {
+                    if received.is_none() { break; }
+                }
+            }
+
+            let updated = match Config::load("config.toml") {
+                Ok(config) => config.config,
+                Err(err) => {
+                    tracing::warn!("config reload failed: {err:#}");
+                    continue;
+                }
+            };
+
+            if let (Some(current), Some(next)) = (&initial_cfg.l4, &updated.l4) {
+                if current.listen_addr != next.listen_addr {
+                    tracing::warn!("config.l4.listen_addr changed; restart required");
+                }
+            }
+            if let (Some(current), Some(next)) = (&initial_cfg.l7, &updated.l7) {
+                if current.listen_addr != next.listen_addr {
+                    tracing::warn!("config.l7.listen_addr changed; restart required");
+                }
+                if current.tls.as_ref().map(|tls| (&tls.cert, &tls.key))
+                    != next.tls.as_ref().map(|tls| (&tls.cert, &tls.key))
+                {
+                    tracing::warn!("config.l7.tls changed; restart required");
+                }
+                if current.max_connections != next.max_connections {
+                    tracing::warn!("config.l7.max_connections changed; restart required");
+                }
+            }
+
+            let next_router = match (&reload_l7, &updated.l7) {
+                (Some(_), Some(l7)) => match build_router(l7, secret.clone()) {
+                    Ok(router) => Some(router),
+                    Err(err) => {
+                        tracing::warn!("config reload failed: {err:#}");
+                        continue;
+                    }
+                },
+                _ => None,
+            };
+
+            if let (Some(pool), Some(l4)) = (&reload_l4, &updated.l4) {
+                let next = Arc::new(RoundRobin::new("l4", l4.backends.clone(), l4.timeout_ms));
+                let next_health = health::spawn(Arc::clone(&next));
+                pool.store(next);
+                if let Some(old_health) = l4_health.replace(next_health) {
+                    old_health.abort();
+                }
+            }
+            if let (Some(router), Some(next)) = (&reload_l7, next_router) {
+                router.swap(next).stop_health();
+            }
+            if reload_l4.is_some() != updated.l4.is_some()
+                || reload_l7.is_some() != updated.l7.is_some()
+            {
+                tracing::warn!("adding or removing a proxy section requires restart");
+            }
+            tracing::info!("config reloaded");
+        }
+        if let Some(task) = l4_health {
+            task.abort();
+        }
+        if let Some(router) = reload_l7 {
+            router.load().stop_health();
+        }
+    });
+
     let l4 = async {
-        if let Some(l4) = cfg.l4 {
-            let lb = Arc::new(RoundRobin::new("l4", l4.backends, l4.timeout_ms));
-
-            health::spawn(Arc::clone(&lb));
-
-            proxy::proxy_l4::run(&l4.listen_addr, lb, shutdown.clone()).await?;
+        if let (Some(l4), Some(pool)) = (&cfg.l4, l4_pool) {
+            proxy::proxy_l4::run(&l4.listen_addr, pool, shutdown.clone()).await?;
         }
         anyhow::Ok(())
     };
 
     let l7 = async {
-        if let Some(l7) = cfg.l7 {
-            let secret = std::env::var("PROX_SECRET").ok().filter(|s| !s.is_empty());
-            let fallback = Arc::new(RoundRobin::new("l7", l7.backends, l7.timeout_ms));
-
-            health::spawn(Arc::clone(&fallback));
-
-            let router = Arc::new(L7Router::new(
-                l7.routes,
-                fallback,
-                l7.timeout_ms,
-                l7.max_attempt,
-                l7.headers,
-                secret,
-            )?);
-
-            let tls = l7
-                .tls
-                .map(|t| proxy::proxy_l7::tls::load(&t.cert, &t.key))
-                .transpose()?;
-
+        if let (Some(l7), Some(router)) = (&cfg.l7, l7_router) {
             proxy::proxy_l7::run(
                 &l7.listen_addr,
                 router,
@@ -76,4 +154,16 @@ async fn main() -> Result<()> {
 
     tokio::try_join!(l4, l7)?;
     Ok(())
+}
+
+fn build_router(l7: &config::config_l7::L7Config, secret: Option<String>) -> Result<Arc<L7Router>> {
+    let fallback = Arc::new(RoundRobin::new("l7", l7.backends.clone(), l7.timeout_ms));
+    Ok(Arc::new(L7Router::new(
+        l7.routes.clone(),
+        fallback,
+        l7.timeout_ms,
+        l7.max_attempt,
+        l7.headers.clone(),
+        secret,
+    )?))
 }
