@@ -11,7 +11,7 @@ use tokio::time::timeout;
 
 use crate::proxy::proxy_l7::L7Router;
 use crate::proxy::proxy_l7::headers::{X_PROXY, build_headers, strip_hop_by_hop};
-use crate::proxy::proxy_l7::response::{RespBody, text_response};
+use crate::proxy::proxy_l7::response::{RespBody, text_response, tracked_body};
 
 #[derive(Clone)]
 struct Backend(String);
@@ -96,7 +96,7 @@ async fn handle_request(
     let path_query = forward_path_query(&parts.uri, stripped_prefix);
 
     for attempt in 1..=max_attempts {
-        let addr = lb.pick();
+        let (addr, guard) = lb.reserve();
         let Ok(uri) = format!("http://{addr}{path_query}").parse::<Uri>() else {
             return Ok(text_response(
                 StatusCode::BAD_GATEWAY,
@@ -134,6 +134,7 @@ async fn handle_request(
                 let backend_upgrade = hyper::upgrade::on(&mut res);
                 if let Some(client_upgrade) = client_upgrade.take() {
                     tokio::spawn(async move {
+                        let _guard = guard;
                         match tokio::try_join!(client_upgrade, backend_upgrade) {
                             Ok((client, backend)) => {
                                 let mut client = TokioIo::new(client);
@@ -155,7 +156,7 @@ async fn handle_request(
                 strip_hop_by_hop(res.headers_mut());
                 res.extensions_mut().insert(Backend(addr.to_string()));
                 res.headers_mut().insert(X_PROXY, HEADER_PROX);
-                return Ok(res.map(|b| b.boxed()));
+                return Ok(res.map(|b| tracked_body(b, guard)));
             }
             Ok(Err(err)) => {
                 if err.is_connect() {

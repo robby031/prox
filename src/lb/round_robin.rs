@@ -1,4 +1,6 @@
+use crate::lb::Balance;
 use anyhow::{Result, anyhow};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::net::TcpStream;
@@ -7,9 +9,32 @@ use tokio::time::timeout;
 pub struct RoundRobin {
     name: String,
     healthy: Vec<AtomicBool>,
+    active: Vec<AtomicUsize>,
     backends: Vec<String>,
+    balance: Balance,
     counter: AtomicUsize,
     timeout: Duration,
+}
+
+pub struct BackendGuard {
+    lb: Arc<RoundRobin>,
+    index: usize,
+}
+
+impl BackendGuard {
+    fn new(lb: &Arc<RoundRobin>, index: usize) -> Self {
+        lb.active[index].fetch_add(1, Ordering::Relaxed);
+        Self {
+            lb: Arc::clone(lb),
+            index,
+        }
+    }
+}
+
+impl Drop for BackendGuard {
+    fn drop(&mut self) {
+        self.lb.active[self.index].fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 impl RoundRobin {
@@ -17,7 +42,12 @@ impl RoundRobin {
         &self.name
     }
 
-    pub fn new(name: impl Into<String>, backends: Vec<String>, timeout_ms: u64) -> Self {
+    pub fn new(
+        name: impl Into<String>,
+        backends: Vec<String>,
+        timeout_ms: u64,
+        balance: Balance,
+    ) -> Self {
         let name = name.into();
         for addr in &backends {
             metrics::gauge!("prox_backend_up", "pool" => name.clone(), "backend" => addr.clone())
@@ -26,7 +56,9 @@ impl RoundRobin {
         Self {
             name,
             healthy: backends.iter().map(|_| AtomicBool::new(true)).collect(),
+            active: backends.iter().map(|_| AtomicUsize::new(0)).collect(),
             backends,
+            balance,
             counter: AtomicUsize::new(0),
             timeout: Duration::from_millis(timeout_ms),
         }
@@ -50,14 +82,33 @@ impl RoundRobin {
         }
     }
 
-    pub fn pick(&self) -> &str {
+    pub fn reserve(self: &Arc<Self>) -> (&str, BackendGuard) {
         let len = self.backends.len();
         let start = self.counter.fetch_add(1, Ordering::Relaxed) % len;
-        let idx = (0..len)
-            .map(|i| (start + i) % len)
-            .find(|&i| self.healthy[i].load(Ordering::Relaxed))
-            .unwrap_or(start);
-        &self.backends[idx]
+        let index = self.pick_index(start);
+        (&self.backends[index], BackendGuard::new(self, index))
+    }
+
+    fn pick_index(&self, start: usize) -> usize {
+        let len = self.backends.len();
+        let all_down = self.healthy.iter().all(|h| !h.load(Ordering::Relaxed));
+        let mut selected = start;
+        let mut least = usize::MAX;
+        for offset in 0..len {
+            let index = (start + offset) % len;
+            if !all_down && !self.healthy[index].load(Ordering::Relaxed) {
+                continue;
+            }
+            if self.balance == Balance::RoundRobin {
+                return index;
+            }
+            let active = self.active[index].load(Ordering::Relaxed);
+            if active < least {
+                selected = index;
+                least = active;
+            }
+        }
+        selected
     }
 
     pub fn mark_down(&self, addr: &str) {
@@ -70,23 +121,26 @@ impl RoundRobin {
         }
     }
 
-    pub async fn connect_next(&self) -> Result<(String, TcpStream)> {
+    pub async fn connect_next(self: &Arc<Self>) -> Result<(String, TcpStream, BackendGuard)> {
         let start_idx = self.counter.fetch_add(1, Ordering::Relaxed) % self.backends.len();
 
         let all_down = self.healthy.iter().all(|h| !h.load(Ordering::Relaxed));
 
-        for i in 0..self.backends.len() {
-            let idx = (start_idx + i) % self.backends.len();
+        let mut candidates: Vec<usize> = (0..self.backends.len())
+            .map(|i| (start_idx + i) % self.backends.len())
+            .filter(|&idx| all_down || self.healthy[idx].load(Ordering::Relaxed))
+            .collect();
+        if self.balance == Balance::LeastConnections {
+            candidates.sort_by_key(|&idx| self.active[idx].load(Ordering::Relaxed));
+        }
 
-            if !all_down && !self.healthy[idx].load(Ordering::Relaxed) {
-                continue;
-            }
-
+        for idx in candidates {
             let addr = &self.backends[idx];
+            let guard = BackendGuard::new(self, idx);
 
             match timeout(self.timeout, TcpStream::connect(addr)).await {
                 Ok(Ok(stream)) => {
-                    return Ok((addr.clone(), stream));
+                    return Ok((addr.clone(), stream, guard));
                 }
                 Ok(Err(e)) => {
                     tracing::warn!("{} Backend {addr} offline: {e}", self.name.to_uppercase())
@@ -107,23 +161,78 @@ impl RoundRobin {
 mod tests {
     use super::*;
 
-    fn lb() -> RoundRobin {
-        RoundRobin::new("test", vec!["a:1".into(), "b:2".into()], 100)
+    fn lb() -> Arc<RoundRobin> {
+        Arc::new(RoundRobin::new(
+            "test",
+            vec!["a:1".into(), "b:2".into()],
+            100,
+            Balance::RoundRobin,
+        ))
+    }
+
+    fn pick(lb: &Arc<RoundRobin>) -> String {
+        let (addr, _guard) = lb.reserve();
+        addr.to_string()
     }
 
     #[test]
     fn pick_turns() {
         let lb = lb();
-        assert_eq!(lb.pick(), "a:1");
-        assert_eq!(lb.pick(), "b:2");
-        assert_eq!(lb.pick(), "a:1");
+        assert_eq!(pick(&lb), "a:1");
+        assert_eq!(pick(&lb), "b:2");
+        assert_eq!(pick(&lb), "a:1");
     }
 
     #[test]
     fn pick_skip_down() {
         let lb = lb();
         lb.mark_down("a:1");
-        assert_eq!(lb.pick(), "b:2");
-        assert_eq!(lb.pick(), "b:2");
+        assert_eq!(pick(&lb), "b:2");
+        assert_eq!(pick(&lb), "b:2");
+    }
+
+    #[test]
+    fn least_connections_uses_active_counts_and_rotates_ties() {
+        let lb = Arc::new(RoundRobin::new(
+            "test",
+            vec!["a:1".into(), "b:2".into()],
+            100,
+            Balance::LeastConnections,
+        ));
+        let (first, first_guard) = lb.reserve();
+        assert_eq!(first, "a:1");
+        let (second, second_guard) = lb.reserve();
+        assert_eq!(second, "b:2");
+        let (third, third_guard) = lb.reserve();
+        assert_eq!(third, "a:1");
+        assert_eq!(lb.active[0].load(Ordering::Relaxed), 2);
+
+        drop(first_guard);
+        drop(third_guard);
+        assert_eq!(lb.reserve().0, "a:1");
+        drop(second_guard);
+        assert_eq!(lb.active[1].load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn cancelled_request_releases_backend_guard() {
+        let lb = Arc::new(RoundRobin::new(
+            "test",
+            vec!["a:1".into()],
+            100,
+            Balance::LeastConnections,
+        ));
+        let pending_lb = Arc::clone(&lb);
+        let pending = async move {
+            let (_, _guard) = pending_lb.reserve();
+            std::future::pending::<()>().await;
+        };
+
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), pending)
+                .await
+                .is_err()
+        );
+        assert_eq!(lb.active[0].load(Ordering::Relaxed), 0);
     }
 }

@@ -1,3 +1,4 @@
+use crate::lb::Balance;
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -6,6 +7,8 @@ use std::collections::HashMap;
 pub struct L7Config {
     pub listen_addr: String,
     pub backends: Vec<String>,
+    #[serde(default)]
+    pub balance: Balance,
     #[serde(default = "super::default_timeout_ms")]
     pub timeout_ms: u64,
     #[serde(default = "default_max_attempt")]
@@ -27,6 +30,8 @@ pub struct RouteConfig {
     pub strip_prefix: bool,
     pub host: Option<String>,
     pub backends: Vec<String>,
+    #[serde(default)]
+    pub balance: Balance,
     #[serde(default = "super::default_timeout_ms")]
     pub timeout_ms: u64,
     #[serde(default = "default_max_attempt")]
@@ -108,5 +113,16 @@ mod tests {
         let route: RouteConfig =
             toml::from_str("prefix = '/api'\nbackends = ['127.0.0.1:3000']").unwrap();
         assert!(!route.strip_prefix);
+        assert_eq!(route.balance, Balance::RoundRobin);
+    }
+
+    #[test]
+    fn fallback_and_route_have_independent_balance() {
+        let config: L7Config = toml::from_str(
+            "listen_addr = '127.0.0.1:8080'\nbackends = ['127.0.0.1:3000']\n[[routes]]\nprefix = '/api'\nbackends = ['127.0.0.1:4000']\nbalance = 'least_connections'",
+        )
+        .unwrap();
+        assert_eq!(config.balance, Balance::RoundRobin);
+        assert_eq!(config.routes[0].balance, Balance::LeastConnections);
     }
 }

@@ -27,6 +27,7 @@ async fn main() -> Result<()> {
             "l4",
             l4.backends.clone(),
             l4.timeout_ms,
+            l4.balance,
         )))
     });
     let mut l4_health = l4_pool.as_ref().map(|pool| health::spawn(pool.load_full()));
@@ -111,7 +112,12 @@ async fn main() -> Result<()> {
             };
 
             if let (Some(pool), Some(l4)) = (&reload_l4, &updated.l4) {
-                let next = Arc::new(RoundRobin::new("l4", l4.backends.clone(), l4.timeout_ms));
+                let next = Arc::new(RoundRobin::new(
+                    "l4",
+                    l4.backends.clone(),
+                    l4.timeout_ms,
+                    l4.balance,
+                ));
                 let next_health = health::spawn(Arc::clone(&next));
                 pool.store(next);
                 if let Some(old_health) = l4_health.replace(next_health) {
@@ -164,7 +170,12 @@ async fn main() -> Result<()> {
 }
 
 fn build_router(l7: &config::config_l7::L7Config, secret: Option<String>) -> Result<Arc<L7Router>> {
-    let fallback = Arc::new(RoundRobin::new("l7", l7.backends.clone(), l7.timeout_ms));
+    let fallback = Arc::new(RoundRobin::new(
+        "l7",
+        l7.backends.clone(),
+        l7.timeout_ms,
+        l7.balance,
+    ));
     Ok(Arc::new(L7Router::new(
         l7.routes.clone(),
         fallback,

@@ -1,12 +1,14 @@
 [config.l4]
 listen_addr = "0.0.0.0:9000"
+balance = "round_robin"
 backends = ["127.0.0.1:3001", "127.0.0.1:3002"]
 timeout_ms = 2000
 
 [config.l7]
 listen_addr = "0.0.0.0:8080"
+balance = "least_connections"
 backends = ["127.0.0.1:3001", "127.0.0.1:3002"]
-# timeout_ms = 10000 
+timeout_ms = 10000
 # max_connections = 1
 
 [config.l7.tls]
@@ -22,6 +24,7 @@ x-forwarded-proto = "http"
 
 [[config.l7.routes]]
 prefix = "/api"
+balance = "least_connections"
 strip_prefix = false                           # true: /api/users diteruskan sebagai /users
 host = "api.localhost"                         # opsional, tanpa host cocok untuk semua domain
 backends = ["127.0.0.1:4001"]

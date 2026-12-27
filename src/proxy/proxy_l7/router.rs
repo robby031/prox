@@ -59,7 +59,7 @@ impl L7Router {
                 let name = host
                     .as_ref()
                     .map_or_else(|| r.prefix.clone(), |host| format!("{host}{}", r.prefix));
-                let lb = Arc::new(RoundRobin::new(name, r.backends, r.timeout_ms));
+                let lb = Arc::new(RoundRobin::new(name, r.backends, r.timeout_ms, r.balance));
                 let timeout = Duration::from_millis(r.timeout_ms);
 
                 Ok(RoutePool {
@@ -201,6 +201,7 @@ mod tests {
             strip_prefix: false,
             host: host.map(str::to_string),
             backends: vec!["127.0.0.1:1".into()],
+            balance: crate::lb::Balance::RoundRobin,
             timeout_ms: 100,
             max_attempt: 1,
             headers: HashMap::new(),
@@ -214,7 +215,12 @@ mod tests {
             route(Some("other.localhost"), "/"),
             route(Some(""), "/public"),
         ];
-        let fallback = Arc::new(RoundRobin::new("l7", vec!["127.0.0.1:1".into()], 100));
+        let fallback = Arc::new(RoundRobin::new(
+            "l7",
+            vec!["127.0.0.1:1".into()],
+            100,
+            crate::lb::Balance::RoundRobin,
+        ));
         let router = L7Router::new(routes, fallback, 100, 1, HashMap::new(), None, None).unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(HOST, "API.LOCALHOST:8080".parse().unwrap());
@@ -244,11 +250,17 @@ mod tests {
             strip_prefix: true,
             host: None,
             backends: vec!["127.0.0.1:1".into()],
+            balance: crate::lb::Balance::RoundRobin,
             timeout_ms: 100,
             max_attempt: 1,
             headers: HashMap::new(),
         };
-        let fallback = Arc::new(RoundRobin::new("l7", vec!["127.0.0.1:1".into()], 100));
+        let fallback = Arc::new(RoundRobin::new(
+            "l7",
+            vec!["127.0.0.1:1".into()],
+            100,
+            crate::lb::Balance::RoundRobin,
+        ));
         let router =
             L7Router::new(vec![route], fallback, 100, 1, HashMap::new(), None, None).unwrap();
 
@@ -261,12 +273,18 @@ mod tests {
 
     #[tokio::test]
     async fn stopping_router_stops_pool_health_checks() {
-        let fallback = Arc::new(RoundRobin::new("fallback", vec!["127.0.0.1:1".into()], 100));
+        let fallback = Arc::new(RoundRobin::new(
+            "fallback",
+            vec!["127.0.0.1:1".into()],
+            100,
+            crate::lb::Balance::RoundRobin,
+        ));
         let route = RouteConfig {
             prefix: "/api".into(),
             strip_prefix: false,
             host: None,
             backends: vec!["127.0.0.1:2".into()],
+            balance: crate::lb::Balance::RoundRobin,
             timeout_ms: 100,
             max_attempt: 1,
             headers: HashMap::new(),

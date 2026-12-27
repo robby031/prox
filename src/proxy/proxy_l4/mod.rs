@@ -35,7 +35,7 @@ pub async fn run(
         let lb = lb.load_full();
         tracker.spawn(async move {
             match lb.connect_next().await {
-                Ok((addr, mut backend)) => {
+                Ok((addr, mut backend, _guard)) => {
                     metrics::counter!("prox_l4_connections_total", "pool" => lb.name().to_string(), "status" => "connected").increment(1);
                     tracing::info!("Connected to {addr}");
                     if let Err(e) = copy_bidirectional(&mut client, &mut backend).await {
