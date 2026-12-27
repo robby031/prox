@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 const X_FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
+const X_FORWARDED_PREFIX: HeaderName = HeaderName::from_static("x-forwarded-prefix");
 const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
 const X_PROXY_TIMESTAMP: HeaderName = HeaderName::from_static("x-proxy-timestamp");
 const X_PROXY_SIGNATURE: HeaderName = HeaderName::from_static("x-proxy-signature");
@@ -45,6 +46,8 @@ pub fn build_headers(
     addr: &str,
     client_ip: std::net::IpAddr,
     proto: &'static str,
+    path_query: &str,
+    stripped_prefix: Option<&str>,
     secret: Option<&str>,
 ) -> HeaderMap {
     let mut headers = parts.headers.clone();
@@ -61,6 +64,10 @@ pub fn build_headers(
     if let Some(host) = original_host {
         headers.insert(X_FORWARDED_HOST, host);
     }
+    headers.remove(X_FORWARDED_PREFIX);
+    if let Some(prefix) = stripped_prefix.and_then(|prefix| HeaderValue::from_str(prefix).ok()) {
+        headers.insert(X_FORWARDED_PREFIX, prefix);
+    }
     if let Ok(ip) = HeaderValue::from_str(&client_ip.to_string()) {
         headers.append(X_FORWARDED_FOR, ip);
     }
@@ -74,7 +81,6 @@ pub fn build_headers(
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        let path_query = parts.uri.path_and_query().map_or("/", |p| p.as_str());
         let sig = sign(secret.as_bytes(), ts, parts.method.as_str(), path_query);
 
         headers.insert(X_PROXY_TIMESTAMP, HeaderValue::from(ts));
@@ -127,10 +133,62 @@ mod tests {
             "127.0.0.1:3000",
             "127.0.0.1".parse().unwrap(),
             "http",
+            "/",
+            None,
             None,
         );
 
         assert_eq!(headers.get(hyper::header::HOST).unwrap(), "127.0.0.1:3000");
         assert_eq!(headers.get(X_FORWARDED_HOST).unwrap(), "API.Localhost:8080");
+    }
+
+    #[test]
+    fn forwarded_prefix_and_signature_use_backend_path() {
+        let request = hyper::Request::builder()
+            .uri("/api/users?page=2")
+            .header(X_FORWARDED_PREFIX, "/spoofed")
+            .body(())
+            .unwrap();
+        let (parts, _) = request.into_parts();
+        let headers = build_headers(
+            &parts,
+            &HeaderMap::new(),
+            "127.0.0.1:3000",
+            "127.0.0.1".parse().unwrap(),
+            "http",
+            "/users?page=2",
+            Some("/api"),
+            Some("secret"),
+        );
+        let timestamp: u64 = headers
+            .get(X_PROXY_TIMESTAMP)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let signature = headers.get(X_PROXY_SIGNATURE).unwrap().to_str().unwrap();
+
+        assert_eq!(headers.get(X_FORWARDED_PREFIX).unwrap(), "/api");
+        assert_eq!(
+            signature,
+            sign(b"secret", timestamp, "GET", "/users?page=2")
+        );
+        assert_ne!(
+            signature,
+            sign(b"secret", timestamp, "GET", "/api/users?page=2")
+        );
+
+        let unstripped = build_headers(
+            &parts,
+            &HeaderMap::new(),
+            "127.0.0.1:3000",
+            "127.0.0.1".parse().unwrap(),
+            "http",
+            "/api/users?page=2",
+            None,
+            None,
+        );
+        assert!(!unstripped.contains_key(X_FORWARDED_PREFIX));
     }
 }

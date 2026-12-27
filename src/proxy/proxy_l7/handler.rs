@@ -81,7 +81,7 @@ async fn handle_request(
 
     let (parts, body) = req.into_parts();
     let path = parts.uri.path();
-    let (lb, req_timeout, pool_max_attempt, extra_headers) =
+    let (lb, req_timeout, pool_max_attempt, extra_headers, stripped_prefix) =
         router.select_pool(path, &parts.headers);
 
     let is_idempotent = matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS);
@@ -93,7 +93,7 @@ async fn handle_request(
 
     let mut body = Some(body.boxed());
     let mut last_error = (StatusCode::BAD_GATEWAY, "upstream error");
-    let path_query = parts.uri.path_and_query().map_or("/", |p| p.as_str());
+    let path_query = forward_path_query(&parts.uri, stripped_prefix);
 
     for attempt in 1..=max_attempts {
         let addr = lb.pick();
@@ -119,6 +119,8 @@ async fn handle_request(
             addr,
             client_ip,
             proto,
+            &path_query,
+            stripped_prefix,
             router.secret.as_deref(),
         );
 
@@ -172,4 +174,50 @@ async fn handle_request(
     }
 
     Ok(text_response(last_error.0, last_error.1))
+}
+
+fn forward_path_query(uri: &Uri, prefix: Option<&str>) -> String {
+    let path = uri.path();
+    let path = prefix.map_or(path, |prefix| path.strip_prefix(prefix).unwrap_or(path));
+    let mut forwarded = if path.is_empty() {
+        "/".to_string()
+    } else if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("/{path}")
+    };
+    if let Some(query) = uri.query() {
+        forwarded.push('?');
+        forwarded.push_str(query);
+    }
+    forwarded
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_route_prefix_and_keeps_query() {
+        assert_eq!(
+            forward_path_query(&"/api/users".parse().unwrap(), Some("/api")),
+            "/users"
+        );
+        assert_eq!(
+            forward_path_query(&"/api".parse().unwrap(), Some("/api")),
+            "/"
+        );
+        assert_eq!(
+            forward_path_query(&"/api/users?page=2".parse().unwrap(), Some("/api")),
+            "/users?page=2"
+        );
+        assert_eq!(
+            forward_path_query(&"/users?page=2".parse().unwrap(), Some("/")),
+            "/users?page=2"
+        );
+        assert_eq!(
+            forward_path_query(&"/api/users?page=2".parse().unwrap(), None),
+            "/api/users?page=2"
+        );
+    }
 }

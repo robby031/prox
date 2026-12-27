@@ -22,6 +22,7 @@ x-forwarded-proto = "http"
 
 [[config.l7.routes]]
 prefix = "/api"
+strip_prefix = false                           # true: /api/users diteruskan sebagai /users
 host = "api.localhost"                         # opsional, tanpa host cocok untuk semua domain
 backends = ["127.0.0.1:4001"]
 timeout_ms = 2000

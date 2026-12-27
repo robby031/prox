@@ -23,6 +23,8 @@ pub struct L7Config {
 #[derive(Debug, Clone, Deserialize)]
 pub struct RouteConfig {
     pub prefix: String,
+    #[serde(default)]
+    pub strip_prefix: bool,
     pub host: Option<String>,
     pub backends: Vec<String>,
     #[serde(default = "super::default_timeout_ms")]
@@ -99,5 +101,12 @@ mod tests {
             .unwrap();
             assert!(config.validate().is_err());
         }
+    }
+
+    #[test]
+    fn route_does_not_strip_prefix_by_default() {
+        let route: RouteConfig =
+            toml::from_str("prefix = '/api'\nbackends = ['127.0.0.1:3000']").unwrap();
+        assert!(!route.strip_prefix);
     }
 }

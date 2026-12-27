@@ -18,6 +18,7 @@ use tokio::task::JoinHandle;
 #[derive(Clone)]
 struct RoutePool {
     prefix: String,
+    strip_prefix: bool,
     host: Option<String>,
     lb: Arc<RoundRobin>,
     timeout: Duration,
@@ -65,6 +66,7 @@ impl L7Router {
                     headers,
                     lb,
                     prefix: r.prefix,
+                    strip_prefix: r.strip_prefix,
                     host,
                     timeout: timeout,
                     max_attempt: r.max_attempt,
@@ -122,7 +124,7 @@ impl L7Router {
         &self,
         path: &str,
         headers: &HeaderMap,
-    ) -> (&Arc<RoundRobin>, Duration, usize, &HeaderMap) {
+    ) -> (&Arc<RoundRobin>, Duration, usize, &HeaderMap, Option<&str>) {
         let host = headers
             .get(HOST)
             .and_then(|value| value.to_str().ok())
@@ -134,7 +136,13 @@ impl L7Router {
                 .is_none_or(|expected| host.is_some_and(|host| host.eq_ignore_ascii_case(expected)))
                 && prefix_matches(path, &route.prefix)
             {
-                return (&route.lb, route.timeout, route.max_attempt, &route.headers);
+                return (
+                    &route.lb,
+                    route.timeout,
+                    route.max_attempt,
+                    &route.headers,
+                    route.strip_prefix.then_some(route.prefix.as_str()),
+                );
             }
         }
         (
@@ -142,6 +150,7 @@ impl L7Router {
             self.fallback_timeout,
             self.fallback_max_attempt,
             &self.fallback_headers,
+            None,
         )
     }
 }
@@ -189,6 +198,7 @@ mod tests {
     async fn host_routes_win_before_generic_routes() {
         let route = |host: Option<&str>, prefix: &str| RouteConfig {
             prefix: prefix.into(),
+            strip_prefix: false,
             host: host.map(str::to_string),
             backends: vec!["127.0.0.1:1".into()],
             timeout_ms: 100,
@@ -228,10 +238,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn selected_route_exposes_prefix_to_strip() {
+        let route = RouteConfig {
+            prefix: "/api".into(),
+            strip_prefix: true,
+            host: None,
+            backends: vec!["127.0.0.1:1".into()],
+            timeout_ms: 100,
+            max_attempt: 1,
+            headers: HashMap::new(),
+        };
+        let fallback = Arc::new(RoundRobin::new("l7", vec!["127.0.0.1:1".into()], 100));
+        let router =
+            L7Router::new(vec![route], fallback, 100, 1, HashMap::new(), None, None).unwrap();
+
+        assert_eq!(
+            router.select_pool("/api/users", &HeaderMap::new()).4,
+            Some("/api")
+        );
+        assert_eq!(router.select_pool("/other", &HeaderMap::new()).4, None);
+    }
+
+    #[tokio::test]
     async fn stopping_router_stops_pool_health_checks() {
         let fallback = Arc::new(RoundRobin::new("fallback", vec!["127.0.0.1:1".into()], 100));
         let route = RouteConfig {
             prefix: "/api".into(),
+            strip_prefix: false,
             host: None,
             backends: vec!["127.0.0.1:2".into()],
             timeout_ms: 100,
