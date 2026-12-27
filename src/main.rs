@@ -26,7 +26,7 @@ async fn main() -> Result<()> {
             _ = tokio::signal::ctrl_c() => {}
             _ = sigterm.recv() => {}
         }
-        println!("shutting down...");
+        tracing::warn!("shutting down...");
         trigger.cancel();
     });
 

@@ -14,7 +14,7 @@ pub async fn run(
     shutdown: CancellationToken,
 ) -> Result<()> {
     let listener = TcpListener::bind(listen_addr).await?;
-    println!("L4 proxy running on {listen_addr}");
+    tracing::info!("L4 proxy running on {listen_addr}");
     let tracker = TaskTracker::new();
 
     loop {
@@ -35,9 +35,9 @@ pub async fn run(
         tracker.spawn(async move {
             match lb.connect_next().await {
                 Ok((addr, mut backend)) => {
-                    println!("Connected to {addr}");
+                    tracing::info!("Connected to {addr}");
                     if let Err(e) = copy_bidirectional(&mut client, &mut backend).await {
-                        println!("Error copying data: {e}");
+                        tracing::warn!("Error copying data: {e}");
                     }
                 }
                 Err(e) => tracing::warn!("{e}"),

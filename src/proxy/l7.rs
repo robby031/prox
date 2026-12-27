@@ -125,7 +125,7 @@ pub async fn run(
     shutdown: CancellationToken,
 ) -> Result<()> {
     let listener = TcpListener::bind(listen_addr).await?;
-    println!("L7 proxy listening on {listen_addr}");
+    tracing::info!("L7 proxy listening on {listen_addr}");
     let tracker = TaskTracker::new();
 
     loop {
