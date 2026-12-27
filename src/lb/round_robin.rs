@@ -13,6 +13,10 @@ pub struct RoundRobin {
 }
 
 impl RoundRobin {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     pub fn new(name: impl Into<String>, backends: Vec<String>, timeout_ms: u64) -> Self {
         Self {
             name: name.into(),

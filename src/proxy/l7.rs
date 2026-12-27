@@ -38,6 +38,9 @@ struct RoutePool {
     headers: HeaderMap,
 }
 
+#[derive(Clone)]
+struct Backend(String);
+
 const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
 const X_PROXY: HeaderName = HeaderName::from_static("x-proxy");
@@ -177,7 +180,7 @@ async fn serve_conn<S>(
 ) where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let service = service_fn(move |req| handle_request(Arc::clone(&router), req, ip, proto));
+    let service = service_fn(move |req| access_log(Arc::clone(&router), req, ip, proto));
     let conn = http1::Builder::new().serve_connection(TokioIo::new(stream), service);
     tokio::pin!(conn);
 
@@ -235,6 +238,35 @@ fn build_headers(
     headers
 }
 
+async fn access_log(
+    router: Arc<L7Router>,
+    req: Request<Incoming>,
+    client_ip: std::net::IpAddr,
+    proto: &'static str,
+) -> Result<Response<RespBody>, Infallible> {
+    let start = std::time::Instant::now();
+    let method = req.method().clone();
+    let path = req.uri().path().to_string(); // tanpa query, bisa berisi token
+    let pool = router.select_pool(&path).0.name().to_string();
+
+    let res = handle_request(router, req, client_ip, proto).await?;
+
+    let backend = res
+        .extensions()
+        .get::<Backend>()
+        .map_or("-", |b| b.0.as_str());
+    tracing::info!(
+        client = %client_ip,
+        %method,
+        path,
+        pool,
+        backend,
+        status = res.status().as_u16(),
+        ms = start.elapsed().as_millis() as u64,
+    );
+    Ok(res)
+}
+
 async fn handle_request(
     router: Arc<L7Router>,
     req: Request<Incoming>,
@@ -286,6 +318,7 @@ async fn handle_request(
         match timeout(req_timeout, router.client.request(out)).await {
             Ok(Ok(mut res)) => {
                 strip_hop_by_hop(res.headers_mut());
+                res.extensions_mut().insert(Backend(addr.to_string()));
                 res.headers_mut()
                     .insert(X_PROXY, HeaderValue::from_static("prox"));
                 return Ok(res.map(|b| b.boxed()));

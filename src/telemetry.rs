@@ -1,3 +1,3 @@
 pub fn init() {
-    // Stub tracing / logging.
+    tracing_subscriber::fmt().with_target(false).init();
 }
