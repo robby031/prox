@@ -14,6 +14,7 @@ pub struct L7Config {
     pub routes: Vec<RouteConfig>,
     #[serde(default)]
     pub headers: HashMap<String, String>,
+    pub tls: Option<TlsConfig>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -26,6 +27,12 @@ pub struct RouteConfig {
     pub max_attempt: usize,
     #[serde(default)]
     pub headers: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TlsConfig {
+    pub cert: String,
+    pub key: String,
 }
 
 fn default_max_attempt() -> usize {

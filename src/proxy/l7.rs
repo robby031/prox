@@ -18,8 +18,10 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
+use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -107,6 +109,7 @@ impl L7Router {
 pub async fn run(
     listen_addr: &str,
     router: Arc<L7Router>,
+    tls: Option<TlsAcceptor>,
     shutdown: CancellationToken,
 ) -> Result<()> {
     let listener = TcpListener::bind(listen_addr).await?;
@@ -128,27 +131,20 @@ pub async fn run(
             }
         };
 
-        let io = TokioIo::new(stream);
         let router = Arc::clone(&router);
         let shutdown = shutdown.clone();
+        let tls = tls.clone();
 
         tracker.spawn(async move {
-            let service =
-                service_fn(move |req| handle_request(Arc::clone(&router), req, peer.ip()));
-
-            let conn = http1::Builder::new().serve_connection(io, service);
-            tokio::pin!(conn);
-
-            let result = tokio::select! {
-                res = conn.as_mut() => res,
-                _ = shutdown.cancelled() => {
-                    conn.as_mut().graceful_shutdown();
-                    conn.as_mut().await
+            match tls {
+                Some(acceptor) => {
+                    match timeout(Duration::from_secs(5), acceptor.accept(stream)).await {
+                        Ok(Ok(s)) => serve_conn(s, router, peer.ip(), "https", shutdown).await,
+                        Ok(Err(e)) => eprintln!("TLS handshake failed: {e}"),
+                        Err(_) => eprintln!("TLS handshake timeout"),
+                    }
                 }
-            };
-
-            if let Err(err) = result {
-                eprintln!("L7 connection error: {err}");
+                None => serve_conn(stream, router, peer.ip(), "http", shutdown).await,
             }
         });
     }
@@ -163,10 +159,36 @@ pub async fn run(
     Ok(())
 }
 
+async fn serve_conn<S>(
+    stream: S,
+    router: Arc<L7Router>,
+    ip: std::net::IpAddr,
+    proto: &'static str,
+    shutdown: CancellationToken,
+) where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let service = service_fn(move |req| handle_request(Arc::clone(&router), req, ip, proto));
+    let conn = http1::Builder::new().serve_connection(TokioIo::new(stream), service);
+    tokio::pin!(conn);
+
+    let result = tokio::select! {
+        res = conn.as_mut() => res,
+        _ = shutdown.cancelled() => {
+            conn.as_mut().graceful_shutdown();
+            conn.as_mut().await
+        }
+    };
+    if let Err(err) = result {
+        eprintln!("L7 connection error: {err}");
+    }
+}
+
 async fn handle_request(
     router: Arc<L7Router>,
     req: Request<Incoming>,
     client_ip: std::net::IpAddr,
+    proto: &'static str,
 ) -> Result<Response<RespBody>, Infallible> {
     let (parts, body) = req.into_parts();
     let path = parts.uri.path();
@@ -226,6 +248,9 @@ async fn handle_request(
                 out.headers_mut().insert("x-proxy-signature", value);
             }
         }
+
+        out.headers_mut()
+            .insert("x-forwarded-proto", HeaderValue::from_static(proto));
 
         match timeout(req_timeout, router.client.request(out)).await {
             Ok(Ok(mut res)) => {
