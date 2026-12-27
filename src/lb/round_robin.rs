@@ -34,11 +34,11 @@ impl RoundRobin {
                 Ok(Ok(_))
             );
             if healthy.swap(up, Ordering::Relaxed) != up {
-                tracing::warn!(
-                    "[{}] Backend {addr} {}",
-                    self.name,
-                    if up { "UP" } else { "DOWN" }
-                );
+                if up {
+                    tracing::info!("{} Backend {addr} UP", self.name.to_uppercase());
+                } else {
+                    tracing::warn!("{} Backend {addr} DOWN", self.name.to_uppercase());
+                }
             }
         }
     }
@@ -56,7 +56,7 @@ impl RoundRobin {
     pub fn mark_down(&self, addr: &str) {
         for (backend, healthy) in self.backends.iter().zip(&self.healthy) {
             if backend == addr && healthy.swap(false, Ordering::Relaxed) {
-                tracing::warn!("[{}] Backend {addr} DOWN", self.name);
+                tracing::warn!("{} Backend {addr} DOWN", self.name.to_uppercase());
             }
         }
     }
@@ -79,10 +79,12 @@ impl RoundRobin {
                 Ok(Ok(stream)) => {
                     return Ok((addr.clone(), stream));
                 }
-                Ok(Err(e)) => tracing::warn!("[{}] Backend {addr} offline: {e}", self.name),
+                Ok(Err(e)) => {
+                    tracing::warn!("{} Backend {addr} offline: {e}", self.name.to_uppercase())
+                }
                 Err(_) => tracing::warn!(
-                    "[{}] Backend {addr} timeout ({:?})",
-                    self.name,
+                    "{} Backend {addr} timeout ({:?})",
+                    self.name.to_uppercase(),
                     self.timeout
                 ),
             }
