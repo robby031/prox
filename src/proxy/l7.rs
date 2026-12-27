@@ -1,7 +1,7 @@
 use crate::config::config_l7::RouteConfig;
 use crate::lb::round_robin::RoundRobin;
+use crate::proxy::sign::sign;
 use anyhow::{Context, Result};
-use hmac::{Hmac, KeyInit as _, Mac};
 use http_body_util::Empty;
 use http_body_util::{BodyExt, Full, combinators::BoxBody};
 use hyper::body::{Body as _, Bytes, Incoming};
@@ -13,7 +13,6 @@ use hyper::{Method, Request, Response, StatusCode, Uri};
 use hyper_util::client::legacy::{Client, connect::HttpConnector};
 use hyper_util::rt::TokioExecutor;
 use hyper_util::rt::TokioIo;
-use sha2::Sha256;
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -357,10 +356,4 @@ fn strip_hop_by_hop(headers: &mut HeaderMap) {
     ] {
         headers.remove(name);
     }
-}
-
-fn sign(secret: &[u8], timestamp: u64, method: &str, path: &str) -> String {
-    let mut mac = Hmac::<Sha256>::new_from_slice(secret).expect("HMAC accepts a key of any length");
-    mac.update(format!("{timestamp}\n{method}\n{path}").as_bytes());
-    hex::encode(mac.finalize().into_bytes())
 }
