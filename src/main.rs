@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    telemetry::init();
+    let _log_guard = telemetry::init();
 
     let cfg = Config::load("config.toml")?.config;
     let secret = std::env::var("PROX_SECRET").ok().filter(|s| !s.is_empty());
