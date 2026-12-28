@@ -1,0 +1,115 @@
+# Konfigurasi
+
+File dibaca dari `config.toml` di direktori kerja. Minimal satu dari `[config.l4]` atau `[config.l7]` harus ada.
+
+## `[config.l4]`
+
+Proxy TCP level 4. Meneruskan koneksi mentah ke backend tanpa membaca HTTP.
+
+| Field             | Default       | Perilaku                                                                                    |
+| ----------------- | ------------- | ------------------------------------------------------------------------------------------- |
+| `listen_addr`     | wajib         | Alamat yang di-bind untuk menerima koneksi TCP.                                             |
+| `backends`        | wajib         | Daftar `host:port` backend. Tidak boleh kosong.                                             |
+| `balance`         | `round_robin` | Strategi pemilihan backend: `round_robin` atau `least_conn`.                                |
+| `timeout_ms`      | `2000`        | Batas waktu koneksi TCP ke setiap backend dan batas waktu health check. Harus lebih dari 0. |
+| `interval_health` | `5`           | Interval health check. Default 5 detik.                                                     |
+
+Health check default berjalan setiap 5 detik dengan mencoba koneksi TCP ke tiap backend. Backend yang gagal dilewati, kecuali semua backend sedang terdeteksi down. Jika koneksi backend gagal atau timeout, proxy mencoba backend berikutnya sampai ada yang berhasil. Jika semua gagal, koneksi klien ditutup.
+
+## `[config.l7]`
+
+Proxy HTTP level 7 dengan routing, retry, rate limit, dan TLS opsional.
+
+| Field             | Default       | Perilaku                                                                                                                                 |
+| ----------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `listen_addr`     | wajib         | Alamat yang di-bind untuk menerima koneksi HTTP atau HTTPS.                                                                              |
+| `backends`        | wajib         | Daftar `host:port` pool fallback untuk request yang tidak cocok dengan route mana pun. Tidak boleh kosong.                               |
+| `balance`         | `round_robin` | Strategi pool fallback: `round_robin` atau `least_conn`.                                                                                 |
+| `timeout_ms`      | `2000`        | Batas waktu satu percobaan request ke backend fallback. Harus lebih dari 0.                                                              |
+| `max_attempt`     | `2`           | Jumlah maksimal percobaan ke backend fallback. Harus lebih dari 0. Retry hanya berlaku untuk metode `GET`, `HEAD`, `OPTIONS` tanpa body. |
+| `routes`          | kosong        | Daftar route dari `[[config.l7.routes]]`.                                                                                                |
+| `headers`         | kosong        | Header tambahan untuk request ke backend fallback.                                                                                       |
+| `rate_limit`      | tidak aktif   | Rate limit global per IP klien.                                                                                                          |
+| `tls`             | tidak aktif   | Mengaktifkan HTTPS pada listener. Tanpa ini listener melayani HTTP biasa.                                                                |
+| `max_connections` | `1024`        | Jumlah maksimal koneksi aktif yang ditangani bersamaan. Koneksi baru menunggu sampai ada slot kosong.                                    |
+| `interval_health` | `5`           | Interval health check. Default 5 detik.                                                                                                  |
+
+Health check default berjalan setiap 5 detik untuk pool fallback dan setiap pool route. Backend yang gagal koneksi ditandai down dan dilewati. Backend yang timeout tidak ditandai down. Request yang gagal karena error koneksi atau timeout diulang ke backend lain jika metode idempotent, body kosong, dan `max_attempt` masih tersisa. Respons sukses dari backend diberi header `x-proxy: prox`.
+
+## `[[config.l7.routes]]`
+
+Route memilih pool backend berdasarkan `host` dan `prefix`. Route dengan `host` selalu diperiksa lebih dulu, lalu diurutkan dari `prefix` terpanjang. Route tanpa `host` cocok untuk semua domain.
+
+| Field          | Default         | Perilaku                                                                                                                                                                                      |
+| -------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prefix`       | wajib           | Awalan path yang harus dimulai dengan `/`. Cocok pada batas segmen, jadi `/api` cocok untuk `/api` dan `/api/users`, bukan `/apixyz`.                                                         |
+| `host`         | tidak ada       | Host yang harus cocok, tanpa peduli huruf besar kecil dan tanpa port. Jika kosong atau tidak diisi, route berlaku untuk semua host.                                                           |
+| `backends`     | wajib           | Daftar `host:port` untuk pool route ini. Tidak boleh kosong.                                                                                                                                  |
+| `balance`      | `round_robin`   | Strategi pool route: `round_robin` atau `least_conn`.                                                                                                                                         |
+| `timeout_ms`   | `2000`          | Batas waktu satu percobaan request ke backend route. Harus lebih dari 0.                                                                                                                      |
+| `max_attempt`  | `2`             | Jumlah maksimal percobaan ke backend route. Harus lebih dari 0. Retry hanya berlaku untuk `GET`, `HEAD`, `OPTIONS` tanpa body.                                                                |
+| `strip_prefix` | `false`         | Jika `true`, `prefix` dibuang dari path sebelum diteruskan ke backend. `/api/users` menjadi `/users`, `/api` menjadi `/`, query tetap ikut. Header `x-forwarded-prefix` diisi nilai `prefix`. |
+| `headers`      | kosong          | Header tambahan untuk request ke backend route. Nilai dengan nama yang sama menimpa header dari klien.                                                                                        |
+| `rate_limit`   | mewarisi global | Rate limit khusus route. Jika tidak diisi, route memakai nilai `[config.l7.rate_limit]` dengan penghitung sendiri.                                                                            |
+
+Jika tidak ada route yang cocok, request diteruskan ke pool `[config.l7]` tanpa mengubah path.
+
+## `[config.l7.tls]`
+
+| Field  | Default             | Perilaku                                                 |
+| ------ | ------------------- | -------------------------------------------------------- |
+| `cert` | wajib jika blok ada | Path file sertifikat PEM. Bisa berisi rantai sertifikat. |
+| `key`  | wajib jika blok ada | Path file private key PEM.                               |
+
+Sertifikat dan key dibaca saat startup. Handshake TLS dibatasi 5 detik. Tidak ada verifikasi sertifikat klien. Jika handshake gagal atau timeout, koneksi ditutup.
+
+## `[config.l7.headers]`
+
+Pasangan `nama = "nilai"` yang ditambahkan ke semua request ke backend fallback. Header dengan nama sama menimpa header dari klien.
+
+Header berikut dikelola proxy dan menimpa nilai dari konfigurasi atau klien:
+
+- `host`: diganti alamat backend tujuan.
+- `x-forwarded-host`: diisi nilai `Host` asli dari klien.
+- `x-forwarded-for`: ditambah IP klien.
+- `x-forwarded-proto`: diisi `http` atau `https` sesuai koneksi ke listener, nilai dari konfigurasi ditimpa.
+- `x-forwarded-prefix`: diisi `prefix` route hanya jika `strip_prefix = true`, selain itu dihapus.
+- `x-proxy-timestamp` dan `x-proxy-signature`: dihapus dari kiriman klien, lalu diisi ulang jika `PROX_SECRET` aktif.
+
+Header hop-by-hop seperti `connection`, `keep-alive`, `transfer-encoding`, `upgrade`, `te`, `trailer`, `proxy-authorization`, dan header yang disebut di `Connection` dihapus sebelum request diteruskan. Respons backend juga dibersihkan dari header hop-by-hop.
+
+## `[config.l7.rate_limit]`
+
+| Field                 | Default | Perilaku                                                               |
+| --------------------- | ------- | ---------------------------------------------------------------------- |
+| `requests_per_second` | wajib   | Jumlah request per detik per IP klien. Harus 1 sampai 1000000000.      |
+| `burst`               | wajib   | Jumlah request beruntun yang boleh melewati batas. Harus lebih dari 0. |
+
+Rate limit dihitung per IP klien dengan token bucket. Request yang melewati batas mendapat status `429` dengan body `rate limit exceeded` dan header `Retry-After` berisi jumlah detik sampai boleh mencoba lagi, minimal 1. State IP yang tidak aktif dibersihkan setiap 60 detik.
+
+Nilai yang sama bisa ditulis langsung di route sebagai `rate_limit = { requests_per_second = ..., burst = ... }`. Route yang punya `rate_limit` sendiri tidak memakai limiter global. Route tanpa `rate_limit` memakai nilai global dengan limiter terpisah. Request yang tidak cocok dengan route memakai limiter global.
+
+## `[config.metrics]`
+
+| Field         | Default          | Perilaku                                                                       |
+| ------------- | ---------------- | ------------------------------------------------------------------------------ |
+| `listen_addr` | `127.0.0.1:9100` | Alamat HTTP untuk endpoint Prometheus. Harus berupa socket address yang valid. |
+
+`GET /metrics` mengembalikan metrik format Prometheus. Path lain mengembalikan `404`, metode selain `GET` pada `/metrics` mengembalikan `405`. Endpoint tidak memakai autentikasi.
+
+## `PROX_SECRET`
+
+Environment variable opsional. Jika diisi dan tidak kosong, setiap request ke backend diberi:
+
+- `x-proxy-timestamp`: waktu Unix dalam detik.
+- `x-proxy-signature`: HMAC-SHA256 dalam hex dari `timestamp\nmethod\npath_query`, memakai nilai `PROX_SECRET` sebagai key.
+
+`path_query` adalah path dan query yang benar-benar diteruskan ke backend, setelah `strip_prefix` diterapkan. Nilai kosong atau tidak diset berarti tidak ada tanda tangan. Perubahan nilai ini butuh restart.
+
+## Reload konfigurasi
+
+Sinyal `SIGHUP` membaca ulang `config.toml`. Jika file tidak valid atau validasi gagal, konfigurasi lama tetap dipakai dan reload dilewati.
+
+Perubahan yang diterapkan tanpa restart: `backends`, `balance`, `timeout_ms`, `max_attempt`, `routes`, `headers`, dan `rate_limit`.
+
+Perubahan yang butuh restart dan tidak diterapkan saat reload: `listen_addr` pada L4, L7, dan metrics, blok `tls`, `max_connections`, serta menambah atau menghapus `[config.l4]` atau `[config.l7]`.

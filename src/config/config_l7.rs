@@ -21,6 +21,8 @@ pub struct L7Config {
     pub tls: Option<TlsConfig>,
     #[serde(default = "default_max_connections")]
     pub max_connections: usize,
+    #[serde(default = "super::default_interval_sec")]
+    pub interval_health: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -68,6 +70,10 @@ impl L7Config {
             "config.l7.backends cannot be empty"
         );
         ensure!(self.timeout_ms > 0, "config.l7.timeout_ms must be > 0");
+        ensure!(
+            self.interval_health > 0,
+            "config.l7.interval_health must be > 0"
+        );
         ensure!(self.max_attempt > 0, "config.l7.max_attempt must be > 0");
         if let Some(rate_limit) = &self.rate_limit {
             rate_limit.validate("config.l7.rate_limit")?;

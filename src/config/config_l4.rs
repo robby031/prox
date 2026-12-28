@@ -10,6 +10,8 @@ pub struct L4Config {
     pub balance: Balance,
     #[serde(default = "super::default_timeout_ms")]
     pub timeout_ms: u64,
+    #[serde(default = "super::default_interval_sec")]
+    pub interval_health: u64,
 }
 
 impl L4Config {
@@ -19,6 +21,10 @@ impl L4Config {
             "config.l4.backends cannot be empty"
         );
         ensure!(self.timeout_ms > 0, "config.l4.timeout_ms must be > 0");
+        ensure!(
+            self.interval_health > 0,
+            "config.l4.interval_health must be > 0"
+        );
         Ok(())
     }
 }

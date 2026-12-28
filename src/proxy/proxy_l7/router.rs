@@ -47,6 +47,7 @@ impl L7Router {
         fallback_headers: HashMap<String, String>,
         rate_limit_cfg: Option<RateLimitConfig>,
         secret: Option<String>,
+        interval_health: u64,
     ) -> Result<Self> {
         let mut routes = routes_cfg
             .into_iter()
@@ -89,11 +90,11 @@ impl L7Router {
         let fallback_headers = parse_headers(&fallback_headers)?;
         let client = Client::builder(TokioExecutor::new()).build_http();
         let rate_limit = rate_limit_cfg.map(RateLimit::new);
-        let mut health_tasks = vec![health::spawn(Arc::clone(&fallback))];
+        let mut health_tasks = vec![health::spawn(Arc::clone(&fallback), interval_health)];
         health_tasks.extend(
             routes
                 .iter()
-                .map(|route| health::spawn(Arc::clone(&route.lb))),
+                .map(|route| health::spawn(Arc::clone(&route.lb), interval_health)),
         );
 
         Ok(Self {
@@ -240,7 +241,8 @@ mod tests {
             100,
             crate::lb::Balance::RoundRobin,
         ));
-        let router = L7Router::new(routes, fallback, 100, 1, HashMap::new(), None, None).unwrap();
+        let router =
+            L7Router::new(routes, fallback, 100, 1, HashMap::new(), None, None, 5).unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(HOST, "API.LOCALHOST:8080".parse().unwrap());
 
@@ -282,7 +284,7 @@ mod tests {
             crate::lb::Balance::RoundRobin,
         ));
         let router =
-            L7Router::new(vec![route], fallback, 100, 1, HashMap::new(), None, None).unwrap();
+            L7Router::new(vec![route], fallback, 100, 1, HashMap::new(), None, None, 5).unwrap();
 
         assert_eq!(
             router.select_pool("/api/users", &HeaderMap::new()).4,
@@ -332,6 +334,7 @@ mod tests {
                 burst: 1,
             }),
             None,
+            5,
         )
         .unwrap();
         let ip = "127.0.0.1".parse().unwrap();
@@ -369,7 +372,7 @@ mod tests {
             rate_limit: None,
         };
         let router =
-            L7Router::new(vec![route], fallback, 100, 1, HashMap::new(), None, None).unwrap();
+            L7Router::new(vec![route], fallback, 100, 1, HashMap::new(), None, None, 5).unwrap();
 
         router.stop_tasks();
         for task in &router.health_tasks {

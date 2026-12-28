@@ -30,7 +30,11 @@ async fn main() -> Result<()> {
             l4.balance,
         )))
     });
-    let mut l4_health = l4_pool.as_ref().map(|pool| health::spawn(pool.load_full()));
+
+    let mut l4_health = match (&l4_pool, &cfg.l4) {
+        (Some(pool), Some(l4)) => Some(health::spawn(pool.load_full(), l4.interval_health)),
+        _ => None,
+    };
 
     let l7_router = cfg
         .l7
@@ -118,7 +122,7 @@ async fn main() -> Result<()> {
                     l4.timeout_ms,
                     l4.balance,
                 ));
-                let next_health = health::spawn(Arc::clone(&next));
+                let next_health = health::spawn(Arc::clone(&next), l4.interval_health);
                 pool.store(next);
                 if let Some(old_health) = l4_health.replace(next_health) {
                     old_health.abort();
@@ -184,5 +188,6 @@ fn build_router(l7: &config::config_l7::L7Config, secret: Option<String>) -> Res
         l7.headers.clone(),
         l7.rate_limit.clone(),
         secret,
+        l7.interval_health,
     )?))
 }

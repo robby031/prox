@@ -42,6 +42,10 @@ fn default_timeout_ms() -> u64 {
     2000
 }
 
+fn default_interval_sec() -> u64 {
+    5
+}
+
 impl Config {
     pub fn load(path: &str) -> Result<Self> {
         let txt = fs::read_to_string(path)
