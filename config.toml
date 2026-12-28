@@ -24,6 +24,7 @@ key = "key.pem"
 # tls_handshake_timeout = 5
 
 [config.l7.headers]
+# x-forwarded-proto http/https
 x-forwarded-proto = "http"
 
 # [config.l7.rate_limit]
