@@ -45,7 +45,10 @@ async fn main() -> Result<()> {
         .l7
         .as_ref()
         .and_then(|l7| l7.tls.as_ref())
-        .map(|tls| proxy::proxy_l7::tls::load(&tls.cert, &tls.key))
+        .map(|tls| {
+            proxy::proxy_l7::tls::load(&tls.cert, &tls.key)
+                .map(|acceptor| (acceptor, tls.tls_handshake_timeout))
+        })
         .transpose()?;
 
     let shutdown = CancellationToken::new();
@@ -91,8 +94,14 @@ async fn main() -> Result<()> {
                 if current.listen_addr != next.listen_addr {
                     tracing::warn!("config.l7.listen_addr changed; restart required");
                 }
-                if current.tls.as_ref().map(|tls| (&tls.cert, &tls.key))
-                    != next.tls.as_ref().map(|tls| (&tls.cert, &tls.key))
+                if current
+                    .tls
+                    .as_ref()
+                    .map(|tls| (&tls.cert, &tls.key, tls.tls_handshake_timeout))
+                    != next
+                        .tls
+                        .as_ref()
+                        .map(|tls| (&tls.cert, &tls.key, tls.tls_handshake_timeout))
                 {
                     tracing::warn!("config.l7.tls changed; restart required");
                 }
@@ -161,7 +170,6 @@ async fn main() -> Result<()> {
                 tls,
                 shutdown.clone(),
                 l7.max_connections,
-                l7.tls_handshake_timeout,
             )
             .await?;
         }

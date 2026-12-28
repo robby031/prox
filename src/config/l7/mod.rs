@@ -3,8 +3,7 @@ pub mod route;
 mod tls;
 
 use crate::config::default::{
-    default_handshake_timeout, default_interval_sec, default_max_attempt, default_max_connections,
-    default_timeout_ms,
+    default_interval_sec, default_max_attempt, default_max_connections, default_timeout_ms,
 };
 use crate::config::l7::rate_limit::RateLimitConfig;
 use crate::config::l7::route::RouteConfig;
@@ -34,8 +33,6 @@ pub struct L7Config {
     pub max_connections: usize,
     #[serde(default = "default_interval_sec")]
     pub interval_health: u64,
-    #[serde(default = "default_handshake_timeout")]
-    pub tls_handshake_timeout: u64,
 }
 
 impl L7Config {
@@ -110,5 +107,20 @@ mod tests {
             .unwrap();
             assert!(config.validate().is_err());
         }
+    }
+
+    #[test]
+    fn tls_handshake_timeout_is_configured_under_tls() {
+        let config: L7Config = toml::from_str(
+            "listen_addr = '127.0.0.1:8080'\nbackends = ['127.0.0.1:3000']\n[tls]\ncert = 'cert.pem'\nkey = 'key.pem'",
+        )
+        .unwrap();
+        assert_eq!(config.tls.unwrap().tls_handshake_timeout, 5);
+
+        let config: L7Config = toml::from_str(
+            "listen_addr = '127.0.0.1:8080'\nbackends = ['127.0.0.1:3000']\n[tls]\ncert = 'cert.pem'\nkey = 'key.pem'\ntls_handshake_timeout = 10",
+        )
+        .unwrap();
+        assert_eq!(config.tls.unwrap().tls_handshake_timeout, 10);
     }
 }

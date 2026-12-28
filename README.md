@@ -56,12 +56,13 @@ Jika tidak ada route yang cocok, request diteruskan ke pool `[config.l7]` tanpa 
 
 ## `[config.l7.tls]`
 
-| Field  | Default             | Perilaku                                                 |
-| ------ | ------------------- | -------------------------------------------------------- |
-| `cert` | wajib jika blok ada | Path file sertifikat PEM. Bisa berisi rantai sertifikat. |
-| `key`  | wajib jika blok ada | Path file private key PEM.                               |
+| Field                   | Default             | Perilaku                                                   |
+| ----------------------- | ------------------- | ---------------------------------------------------------- |
+| `cert`                  | wajib jika blok ada | Path file sertifikat PEM. Bisa berisi rantai sertifikat.   |
+| `key`                   | wajib jika blok ada | Path file private key PEM.                                 |
+| `tls_handshake_timeout` | `5`                 | Batas waktu handshake TLS dalam detik. Harus lebih dari 0. |
 
-Sertifikat dan key dibaca saat startup. Handshake TLS dibatasi 5 detik. Tidak ada verifikasi sertifikat klien. Jika handshake gagal atau timeout, koneksi ditutup.
+Sertifikat dan key dibaca saat startup. Handshake TLS default 5 detik. Tidak ada verifikasi sertifikat klien. Jika handshake gagal atau timeout, koneksi ditutup.
 
 ## `[config.l7.headers]`
 

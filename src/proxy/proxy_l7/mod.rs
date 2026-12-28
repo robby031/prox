@@ -32,10 +32,9 @@ const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 pub async fn run(
     listen_addr: &str,
     router: Arc<ArcSwap<L7Router>>,
-    tls: Option<TlsAcceptor>,
+    tls: Option<(TlsAcceptor, u64)>,
     shutdown: CancellationToken,
     max_connections: usize,
-    tls_handshake_timeout: u64,
 ) -> Result<()> {
     let listener = TcpListener::bind(listen_addr).await?;
     tracing::info!("L7 proxy listening on {listen_addr}");
@@ -70,7 +69,7 @@ pub async fn run(
         tracker.spawn(async move {
             let _permit = permit;
             match tls {
-                Some(acceptor) => {
+                Some((acceptor, tls_handshake_timeout)) => {
                     match timeout(
                         Duration::from_secs(tls_handshake_timeout),
                         acceptor.accept(stream),
