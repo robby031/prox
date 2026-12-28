@@ -46,7 +46,7 @@ async fn main() -> Result<()> {
         .as_ref()
         .and_then(|l7| l7.tls.as_ref())
         .map(|tls| {
-            proxy::proxy_l7::tls::load(&tls.cert, &tls.key)
+            proxy::proxy_l7::tls::load_tls_acceptor(&tls.cert, &tls.key)
                 .map(|acceptor| (acceptor, tls.tls_handshake_timeout))
         })
         .transpose()?;
@@ -204,5 +204,6 @@ fn build_router(l7: &config::l7::L7Config, secret: Option<String>) -> Result<Arc
         l7.rate_limit.clone(),
         secret,
         l7.interval_health,
+        l7.backend_ca_cert.as_deref(),
     )?))
 }

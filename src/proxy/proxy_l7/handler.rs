@@ -104,7 +104,21 @@ async fn handle_request(
 
     for attempt in 1..=max_attempts {
         let (addr, guard) = lb.reserve();
-        let Ok(uri) = format!("http://{addr}{path_query}").parse::<Uri>() else {
+        let backend_url = if addr.starts_with("http://") || addr.starts_with("https://") {
+            format!("{addr}{path_query}")
+        } else {
+            format!("http://{addr}{path_query}")
+        };
+        let Ok(uri) = backend_url.parse::<Uri>() else {
+            return Ok(text_response(
+                StatusCode::BAD_GATEWAY,
+                "invalid backend address",
+            ));
+        };
+        let Some(authority) = uri
+            .authority()
+            .map(|authority| authority.as_str().to_string())
+        else {
             return Ok(text_response(
                 StatusCode::BAD_GATEWAY,
                 "invalid backend address",
@@ -123,7 +137,7 @@ async fn handle_request(
         *out.headers_mut() = build_headers(
             &parts,
             extra_headers,
-            addr,
+            &authority,
             client_ip,
             proto,
             &path_query,

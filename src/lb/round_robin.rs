@@ -66,8 +66,12 @@ impl RoundRobin {
 
     pub async fn check(&self) {
         for (addr, healthy) in self.backends.iter().zip(&self.healthy) {
+            let connect_addr = addr
+                .strip_prefix("https://")
+                .or_else(|| addr.strip_prefix("http://"))
+                .unwrap_or(addr);
             let up = matches!(
-                timeout(self.timeout, TcpStream::connect(addr)).await,
+                timeout(self.timeout, TcpStream::connect(connect_addr)).await,
                 Ok(Ok(_))
             );
             metrics::gauge!("prox_backend_up", "pool" => self.name.clone(), "backend" => addr.clone())

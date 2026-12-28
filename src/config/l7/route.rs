@@ -1,5 +1,6 @@
 use crate::config::default::{default_max_attempt, default_timeout_ms};
 use crate::config::l7::rate_limit::RateLimitConfig;
+use crate::config::l7::validate_backend;
 use crate::lb::Balance;
 use anyhow::{Result, ensure};
 use serde::Deserialize;
@@ -28,6 +29,9 @@ impl RouteConfig {
         let p = &self.prefix;
         ensure!(p.starts_with('/'), "route prefix must start with '/': {p}");
         ensure!(!self.backends.is_empty(), "route {p}: backends empty");
+        for backend in &self.backends {
+            validate_backend(backend)?;
+        }
         ensure!(self.timeout_ms > 0, "route {p}: timeout_ms must be > 0");
         ensure!(self.max_attempt > 0, "route {p}: max_attempt must be > 0");
         if let Some(rate_limit) = &self.rate_limit {

@@ -4,12 +4,10 @@ use crate::lb::health;
 use crate::lb::round_robin::RoundRobin;
 use crate::proxy::proxy_l7::parse_headers;
 use crate::proxy::proxy_l7::rate_limit::RateLimit;
-use crate::proxy::proxy_l7::response::HttpClient;
+use crate::proxy::proxy_l7::response::{HttpClient, build_client};
 
 use anyhow::Result;
 use hyper::header::{HOST, HeaderMap};
-use hyper_util::client::legacy::Client;
-use hyper_util::rt::TokioExecutor;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -49,6 +47,7 @@ impl L7Router {
         rate_limit_cfg: Option<RateLimitConfig>,
         secret: Option<String>,
         interval_health: u64,
+        backend_ca_cert: Option<&str>,
     ) -> Result<Self> {
         let mut routes = routes_cfg
             .into_iter()
@@ -89,7 +88,7 @@ impl L7Router {
 
         let fallback_timeout = Duration::from_millis(fallback_timeout_ms);
         let fallback_headers = parse_headers(&fallback_headers)?;
-        let client = Client::builder(TokioExecutor::new()).build_http();
+        let client = build_client(backend_ca_cert)?;
         let rate_limit = rate_limit_cfg.map(RateLimit::new);
         let mut health_tasks = vec![health::spawn(Arc::clone(&fallback), interval_health)];
         health_tasks.extend(
@@ -242,8 +241,18 @@ mod tests {
             100,
             crate::lb::Balance::RoundRobin,
         ));
-        let router =
-            L7Router::new(routes, fallback, 100, 1, HashMap::new(), None, None, 5).unwrap();
+        let router = L7Router::new(
+            routes,
+            fallback,
+            100,
+            1,
+            HashMap::new(),
+            None,
+            None,
+            5,
+            None,
+        )
+        .unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(HOST, "API.LOCALHOST:8080".parse().unwrap());
 
@@ -284,8 +293,18 @@ mod tests {
             100,
             crate::lb::Balance::RoundRobin,
         ));
-        let router =
-            L7Router::new(vec![route], fallback, 100, 1, HashMap::new(), None, None, 5).unwrap();
+        let router = L7Router::new(
+            vec![route],
+            fallback,
+            100,
+            1,
+            HashMap::new(),
+            None,
+            None,
+            5,
+            None,
+        )
+        .unwrap();
 
         assert_eq!(
             router.select_pool("/api/users", &HeaderMap::new()).4,
@@ -338,6 +357,7 @@ mod tests {
             }),
             None,
             5,
+            None,
         )
         .unwrap();
         let ip = "127.0.0.1".parse().unwrap();
@@ -374,8 +394,18 @@ mod tests {
             headers: HashMap::new(),
             rate_limit: None,
         };
-        let router =
-            L7Router::new(vec![route], fallback, 100, 1, HashMap::new(), None, None, 5).unwrap();
+        let router = L7Router::new(
+            vec![route],
+            fallback,
+            100,
+            1,
+            HashMap::new(),
+            None,
+            None,
+            5,
+            None,
+        )
+        .unwrap();
 
         router.stop_tasks();
         for task in &router.health_tasks {

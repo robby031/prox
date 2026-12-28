@@ -180,12 +180,16 @@ fn parse_headers(raw: &HashMap<String, String>) -> Result<HeaderMap> {
 mod tests {
     use super::*;
     use crate::lb::{Balance, round_robin::RoundRobin};
+    use http_body_util::{BodyExt, Empty};
+    use hyper::Request;
+    use hyper::body::Bytes;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
+    use tokio_rustls::rustls;
 
     const WS_REQUEST: &[u8] = b"GET /ws HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
 
-    async fn read_headers(stream: &mut TcpStream) -> String {
+    async fn read_headers<S: AsyncRead + Unpin>(stream: &mut S) -> String {
         let mut bytes = Vec::new();
         while !bytes.ends_with(b"\r\n\r\n") {
             let mut byte = [0];
@@ -234,7 +238,18 @@ mod tests {
             Balance::RoundRobin,
         ));
         let router = Arc::new(ArcSwap::from_pointee(
-            L7Router::new(vec![], pool, 1000, 1, HashMap::new(), None, None, 3600).unwrap(),
+            L7Router::new(
+                vec![],
+                pool,
+                1000,
+                1,
+                HashMap::new(),
+                None,
+                None,
+                3600,
+                None,
+            )
+            .unwrap(),
         ));
         let shutdown = CancellationToken::new();
         let proxy_task = tokio::spawn({
@@ -290,5 +305,133 @@ mod tests {
             .unwrap()
             .unwrap();
         backend_task.abort();
+    }
+
+    #[tokio::test]
+    async fn proxies_request_to_https_backend() {
+        let identity = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let ca_file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(ca_file.path(), identity.cert.pem()).unwrap();
+        let cert = rustls::pki_types::CertificateDer::from(identity.cert.der().to_vec());
+        let key = rustls::pki_types::PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key.into())
+            .unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(config));
+
+        let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend_addr = backend.local_addr().unwrap();
+        let backend_task = tokio::spawn(async move {
+            loop {
+                let (stream, _) = backend.accept().await.unwrap();
+                let Ok(mut stream) = acceptor.accept(stream).await else {
+                    continue;
+                };
+                let request = read_headers(&mut stream).await;
+                assert!(
+                    request
+                        .to_ascii_lowercase()
+                        .contains(&format!("host: localhost:{}", backend_addr.port()))
+                );
+                if request.starts_with("GET /secure?value=1 HTTP/1.1") {
+                    stream
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nsecure")
+                        .await
+                        .unwrap();
+                } else {
+                    assert!(request.starts_with("GET /ws HTTP/1.1"));
+                    stream.write_all(b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n").await.unwrap();
+                    let mut bytes = [0; 32];
+                    let len = stream.read(&mut bytes).await.unwrap();
+                    stream.write_all(&bytes[..len]).await.unwrap();
+                    break;
+                }
+            }
+        });
+
+        let untrusted = response::build_client(None).unwrap();
+        let request = Request::builder()
+            .uri(format!("https://localhost:{}/", backend_addr.port()))
+            .body(
+                Empty::<Bytes>::new()
+                    .map_err(|never| match never {})
+                    .boxed(),
+            )
+            .unwrap();
+        assert!(untrusted.request(request).await.is_err());
+
+        let address = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = address.local_addr().unwrap();
+        drop(address);
+        let pool = Arc::new(RoundRobin::new(
+            "test",
+            vec![format!("https://localhost:{}", backend_addr.port())],
+            1000,
+            Balance::RoundRobin,
+        ));
+        let router = Arc::new(ArcSwap::from_pointee(
+            L7Router::new(
+                vec![],
+                pool,
+                1000,
+                1,
+                HashMap::new(),
+                None,
+                None,
+                3600,
+                Some(ca_file.path().to_str().unwrap()),
+            )
+            .unwrap(),
+        ));
+        let shutdown = CancellationToken::new();
+        let proxy_task = tokio::spawn({
+            let shutdown = shutdown.clone();
+            async move { run(&proxy_addr.to_string(), router, None, shutdown, 1, 10).await }
+        });
+
+        let mut client = timeout(Duration::from_secs(2), async {
+            loop {
+                match TcpStream::connect(proxy_addr).await {
+                    Ok(stream) => break stream,
+                    Err(_) => tokio::task::yield_now().await,
+                }
+            }
+        })
+        .await
+        .unwrap();
+        client
+            .write_all(b"GET /secure?value=1 HTTP/1.1\r\nHost: client.local\r\n\r\n")
+            .await
+            .unwrap();
+        assert!(read_headers(&mut client).await.starts_with("HTTP/1.1 200"));
+        let mut body = [0; 6];
+        client.read_exact(&mut body).await.unwrap();
+        assert_eq!(&body, b"secure");
+        drop(client);
+
+        let mut websocket = TcpStream::connect(proxy_addr).await.unwrap();
+        websocket.write_all(WS_REQUEST).await.unwrap();
+        assert!(
+            read_headers(&mut websocket)
+                .await
+                .starts_with("HTTP/1.1 101")
+        );
+        websocket.write_all(b"ping").await.unwrap();
+        let mut echoed = [0; 4];
+        websocket.read_exact(&mut echoed).await.unwrap();
+        assert_eq!(&echoed, b"ping");
+        drop(websocket);
+
+        backend_task.await.unwrap();
+        shutdown.cancel();
+        timeout(Duration::from_secs(2), proxy_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
     }
 }

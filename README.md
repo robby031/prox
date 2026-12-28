@@ -23,7 +23,7 @@ Proxy HTTP level 7 dengan routing, retry, rate limit, dan TLS opsional.
 | Field             | Default       | Perilaku                                                                                                                                 |
 | ----------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | `listen_addr`     | wajib         | Alamat yang di-bind untuk menerima koneksi HTTP atau HTTPS.                                                                              |
-| `backends`        | wajib         | Daftar `host:port` pool fallback untuk request yang tidak cocok dengan route mana pun. Tidak boleh kosong.                               |
+| `backends`        | wajib         | Daftar `host:port`, `http://host:port`, atau `https://host:port` pool fallback. Tanpa skema memakai HTTP. Tidak boleh kosong.            |
 | `balance`         | `round_robin` | Strategi pool fallback: `round_robin` atau `least_conn`.                                                                                 |
 | `timeout_ms`      | `2000`        | Batas waktu satu percobaan request ke backend fallback. Harus lebih dari 0.                                                              |
 | `max_attempt`     | `2`           | Jumlah maksimal percobaan ke backend fallback. Harus lebih dari 0. Retry hanya berlaku untuk metode `GET`, `HEAD`, `OPTIONS` tanpa body. |
@@ -31,10 +31,13 @@ Proxy HTTP level 7 dengan routing, retry, rate limit, dan TLS opsional.
 | `headers`         | kosong        | Header tambahan untuk request ke backend fallback.                                                                                       |
 | `rate_limit`      | tidak aktif   | Rate limit global per IP klien.                                                                                                          |
 | `tls`             | tidak aktif   | Mengaktifkan HTTPS pada listener. Tanpa ini listener melayani HTTP biasa.                                                                |
+| `backend_ca_cert` | tidak ada     | Path file CA PEM tambahan untuk memverifikasi sertifikat backend HTTPS.                                                                  |
 | `max_connections` | `1024`        | Jumlah maksimal koneksi aktif yang ditangani bersamaan. Koneksi baru menunggu sampai ada slot kosong.                                    |
 | `interval_health` | `5`           | Interval health check. Default 5 detik.                                                                                                  |
 
 Health check default berjalan setiap 5 detik untuk pool fallback dan setiap pool route. Backend yang gagal koneksi ditandai down dan dilewati. Backend yang timeout tidak ditandai down. Request yang gagal karena error koneksi atau timeout diulang ke backend lain jika metode idempotent, body kosong, dan `max_attempt` masih tersisa. Respons sukses dari backend diberi header `x-proxy: prox`.
+
+Backend HTTPS memakai root CA publik bawaan dan memverifikasi nama host pada URL backend. Untuk CA internal, isi `backend_ca_cert` dengan file sertifikat CA PEM. File ini ditambahkan ke root CA publik. Health check backend tetap berupa koneksi TCP.
 
 Koneksi WebSocket yang berhasil upgrade tetap memakai satu slot `max_connections` sampai tunnel ditutup. Saat shutdown, tunnel yang masih aktif ditunggu hingga 10 detik sebelum proses berhenti.
 
@@ -46,7 +49,7 @@ Route memilih pool backend berdasarkan `host` dan `prefix`. Route dengan `host` 
 | -------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `prefix`       | wajib           | Awalan path yang harus dimulai dengan `/`. Cocok pada batas segmen, jadi `/api` cocok untuk `/api` dan `/api/users`, bukan `/apixyz`.                                                         |
 | `host`         | tidak ada       | Host yang harus cocok, tanpa peduli huruf besar kecil dan tanpa port. Jika kosong atau tidak diisi, route berlaku untuk semua host.                                                           |
-| `backends`     | wajib           | Daftar `host:port` untuk pool route ini. Tidak boleh kosong.                                                                                                                                  |
+| `backends`     | wajib           | Daftar `host:port`, `http://host:port`, atau `https://host:port` untuk pool route ini. Tanpa skema memakai HTTP. Tidak boleh kosong.                                                          |
 | `balance`      | `round_robin`   | Strategi pool route: `round_robin` atau `least_conn`.                                                                                                                                         |
 | `timeout_ms`   | `2000`          | Batas waktu satu percobaan request ke backend route. Harus lebih dari 0.                                                                                                                      |
 | `max_attempt`  | `2`             | Jumlah maksimal percobaan ke backend route. Harus lebih dari 0. Retry hanya berlaku untuk `GET`, `HEAD`, `OPTIONS` tanpa body.                                                                |
@@ -114,6 +117,6 @@ Environment variable opsional. Jika diisi dan tidak kosong, setiap request ke ba
 
 Sinyal `SIGHUP` membaca ulang `config.toml`. Jika file tidak valid atau validasi gagal, konfigurasi lama tetap dipakai dan reload dilewati.
 
-Perubahan yang diterapkan tanpa restart: `backends`, `balance`, `timeout_ms`, `max_attempt`, `routes`, `headers`, dan `rate_limit`.
+Perubahan yang diterapkan tanpa restart: `backends`, `balance`, `timeout_ms`, `max_attempt`, `routes`, `headers`, `rate_limit`, dan `backend_ca_cert`.
 
 Perubahan yang butuh restart dan tidak diterapkan saat reload: `listen_addr` pada L4, L7, dan metrics, blok `tls`, `max_connections`, `header_read_timeout_sec`, serta menambah atau menghapus `[config.l4]` atau `[config.l7]`.

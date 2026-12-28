@@ -11,7 +11,8 @@ use crate::config::l7::rate_limit::RateLimitConfig;
 use crate::config::l7::route::RouteConfig;
 use crate::config::l7::tls::TlsConfig;
 use crate::lb::Balance;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
+use hyper::Uri;
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -30,6 +31,7 @@ pub struct L7Config {
     pub headers: HeadersConfig,
     pub rate_limit: Option<RateLimitConfig>,
     pub tls: Option<TlsConfig>,
+    pub backend_ca_cert: Option<String>,
     #[serde(default = "default_max_connections")]
     pub max_connections: usize,
     #[serde(default = "default_interval_sec")]
@@ -52,6 +54,9 @@ impl L7Config {
             "config.l7.headers.header_read_timeout_sec must be > 0"
         );
         ensure!(self.max_attempt > 0, "config.l7.max_attempt must be > 0");
+        for backend in &self.backends {
+            validate_backend(backend)?;
+        }
         if let Some(rate_limit) = &self.rate_limit {
             rate_limit.validate("config.l7.rate_limit")?;
         }
@@ -59,5 +64,55 @@ impl L7Config {
             route.validate()?;
         }
         Ok(())
+    }
+}
+
+pub fn validate_backend(backend: &str) -> Result<()> {
+    let authority = backend
+        .strip_prefix("http://")
+        .or_else(|| backend.strip_prefix("https://"))
+        .unwrap_or(backend);
+    ensure!(
+        !authority.contains(['/', '?', '#', '@']),
+        "invalid L7 backend: {backend}"
+    );
+    let url = if authority == backend {
+        format!("http://{backend}")
+    } else {
+        backend.to_string()
+    };
+    let uri = url
+        .parse::<Uri>()
+        .with_context(|| format!("invalid L7 backend: {backend}"))?;
+    ensure!(
+        matches!(uri.scheme_str(), Some("http" | "https"))
+            && uri.host().is_some_and(|host| !host.is_empty()),
+        "invalid L7 backend: {backend}"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_backend;
+
+    #[test]
+    fn backend_accepts_http_and_https_origins() {
+        for backend in [
+            "localhost:3000",
+            "http://localhost:3000",
+            "https://localhost:3001",
+        ] {
+            assert!(validate_backend(backend).is_ok(), "{backend}");
+        }
+        for backend in [
+            "https://localhost:3001/path",
+            "ftp://localhost:3000",
+            "https://",
+            "http://:3000",
+            "https://user@localhost:3000",
+        ] {
+            assert!(validate_backend(backend).is_err(), "{backend}");
+        }
     }
 }

@@ -1,14 +1,41 @@
+use anyhow::Result;
 use http_body_util::{BodyExt, Full, combinators::BoxBody};
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
 use hyper::{Response, StatusCode};
+use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::{Client, connect::HttpConnector};
+use hyper_util::rt::TokioExecutor;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
+use tokio_rustls::rustls;
 
 use crate::lb::round_robin::BackendGuard;
+use crate::proxy::proxy_l7::tls::load_backend_ca;
 
 pub type RespBody = BoxBody<Bytes, hyper::Error>;
-pub type HttpClient = Client<HttpConnector, RespBody>;
+pub type HttpClient = Client<HttpsConnector<HttpConnector>, RespBody>;
+
+pub fn build_client(backend_ca_cert: Option<&str>) -> Result<HttpClient> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    if let Some(path) = backend_ca_cert {
+        for cert in load_backend_ca(path)? {
+            roots.add(cert)?;
+        }
+    }
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let https = HttpsConnectorBuilder::new()
+        .with_tls_config(config)
+        .https_or_http()
+        .enable_http1()
+        .build();
+    Ok(Client::builder(TokioExecutor::new()).build(https))
+}
 
 struct GuardedBody<B> {
     inner: Pin<Box<B>>,

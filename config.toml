@@ -12,6 +12,9 @@ listen_addr = "0.0.0.0:8080"
 balance = "least_conn"
 backends = ["127.0.0.1:3001", "127.0.0.1:3002"]
 timeout_ms = 10000
+# Gunakan "https://backend.example.com:443" untuk backend HTTPS.
+# Jika memakai CA internal, tambahkan file CA PEM:
+# backend_ca_cert = "backend-ca.pem"
 # Opsional; interval_health default 5 sec
 # interval_health = 5          
 # Opsional; max_connections default 1024                   
