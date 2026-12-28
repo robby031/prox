@@ -8,5 +8,5 @@ use serde::Deserialize;
 pub enum Balance {
     #[default]
     RoundRobin,
-    LeastConnections,
+    LeastConn,
 }

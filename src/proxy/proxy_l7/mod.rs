@@ -28,6 +28,7 @@ use tokio_util::task::TaskTracker;
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_secs(100);
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub async fn run(
     listen_addr: &str,
@@ -83,7 +84,7 @@ pub async fn run(
 
     drop(listener);
     tracker.close();
-    if tokio::time::timeout(Duration::from_secs(10), tracker.wait())
+    if tokio::time::timeout(GRACEFUL_SHUTDOWN_TIMEOUT, tracker.wait())
         .await
         .is_err()
     {

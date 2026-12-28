@@ -119,10 +119,10 @@ mod tests {
     #[test]
     fn fallback_and_route_have_independent_balance() {
         let config: L7Config = toml::from_str(
-            "listen_addr = '127.0.0.1:8080'\nbackends = ['127.0.0.1:3000']\n[[routes]]\nprefix = '/api'\nbackends = ['127.0.0.1:4000']\nbalance = 'least_connections'",
+            "listen_addr = '127.0.0.1:8080'\nbackends = ['127.0.0.1:3000']\n[[routes]]\nprefix = '/api'\nbackends = ['127.0.0.1:4000']\nbalance = 'least_conn'",
         )
         .unwrap();
         assert_eq!(config.balance, Balance::RoundRobin);
-        assert_eq!(config.routes[0].balance, Balance::LeastConnections);
+        assert_eq!(config.routes[0].balance, Balance::LeastConn);
     }
 }

@@ -130,7 +130,7 @@ impl RoundRobin {
             .map(|i| (start_idx + i) % self.backends.len())
             .filter(|&idx| all_down || self.healthy[idx].load(Ordering::Relaxed))
             .collect();
-        if self.balance == Balance::LeastConnections {
+        if self.balance == Balance::LeastConn {
             candidates.sort_by_key(|&idx| self.active[idx].load(Ordering::Relaxed));
         }
 
@@ -197,7 +197,7 @@ mod tests {
             "test",
             vec!["a:1".into(), "b:2".into()],
             100,
-            Balance::LeastConnections,
+            Balance::LeastConn,
         ));
         let (first, first_guard) = lb.reserve();
         assert_eq!(first, "a:1");
@@ -220,7 +220,7 @@ mod tests {
             "test",
             vec!["a:1".into()],
             100,
-            Balance::LeastConnections,
+            Balance::LeastConn,
         ));
         let pending_lb = Arc::clone(&lb);
         let pending = async move {

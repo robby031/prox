@@ -92,7 +92,7 @@ mod tests {
             "test",
             vec!["a:1".into()],
             100,
-            Balance::LeastConnections,
+            Balance::LeastConn,
         ));
         let (_, guard) = lb.reserve();
         let mut body = GuardedBody::new(Full::new(Bytes::from_static(b"ok")), guard);

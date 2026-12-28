@@ -35,9 +35,9 @@ mod tests {
         assert_eq!(config.balance, Balance::RoundRobin);
 
         let config: L4Config = toml::from_str(
-            "listen_addr = '127.0.0.1:9000'\nbackends = ['127.0.0.1:3000']\nbalance = 'least_connections'",
+            "listen_addr = '127.0.0.1:9000'\nbackends = ['127.0.0.1:3000']\nbalance = 'least_conn'",
         )
         .unwrap();
-        assert_eq!(config.balance, Balance::LeastConnections);
+        assert_eq!(config.balance, Balance::LeastConn);
     }
 }
