@@ -4,7 +4,7 @@ listen_addr = "0.0.0.0:9000"
 balance = "round_robin"
 backends = ["127.0.0.1:3001", "127.0.0.1:3002"]
 timeout_ms = 2000
-# Opsional; interval_health default 5sec
+# Opsional; interval_health default 5 sec
 # interval_health = 5                            
 
 [config.l7]
@@ -12,7 +12,7 @@ listen_addr = "0.0.0.0:8080"
 balance = "least_conn"
 backends = ["127.0.0.1:3001", "127.0.0.1:3002"]
 timeout_ms = 10000
-# Opsional; interval_health default 5sec
+# Opsional; interval_health default 5 sec
 # interval_health = 5          
 # Opsional; max_connections default 1024                   
 # max_connections = 1024 
@@ -27,6 +27,8 @@ x-forwarded-proto = "http"
 # [config.l7.rate_limit]
 # requests_per_second = 50
 # burst = 100
+# Opsional; interval_clean_up default 60 sec   
+# interval_clean_up = 60
 
 [[config.l7.routes]]
 prefix = "/api"
@@ -41,7 +43,7 @@ timeout_ms = 2000
 # max_attempt = 3
 headers = { x-env = "dev", x-service = "api" }
 # opsional; fallback ke [config.l7.rate_limit]
-# rate_limit = { requests_per_second = 5, burst = 10 }
+# rate_limit = { requests_per_second = 5, burst = 10, interval_clean_up = 60 }
 
 [config.metrics]
 listen_addr = "127.0.0.1:9100"

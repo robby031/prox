@@ -84,10 +84,11 @@ Header hop-by-hop seperti `connection`, `keep-alive`, `transfer-encoding`, `upgr
 | --------------------- | ------- | ---------------------------------------------------------------------- |
 | `requests_per_second` | wajib   | Jumlah request per detik per IP klien. Harus 1 sampai 1000000000.      |
 | `burst`               | wajib   | Jumlah request beruntun yang boleh melewati batas. Harus lebih dari 0. |
+| `interval_clean_up`   | `60`    | State IP yang tidak aktif dibersihkan default setiap 60 detik          |
 
-Rate limit dihitung per IP klien dengan token bucket. Request yang melewati batas mendapat status `429` dengan body `rate limit exceeded` dan header `Retry-After` berisi jumlah detik sampai boleh mencoba lagi, minimal 1. State IP yang tidak aktif dibersihkan setiap 60 detik.
+Rate limit dihitung per IP klien dengan token bucket. Request yang melewati batas mendapat status `429` dengan body `rate limit exceeded` dan header `Retry-After` berisi jumlah detik sampai boleh mencoba lagi, minimal 1. State IP yang tidak aktif dibersihkan default setiap 60 detik.
 
-Nilai yang sama bisa ditulis langsung di route sebagai `rate_limit = { requests_per_second = ..., burst = ... }`. Route yang punya `rate_limit` sendiri tidak memakai limiter global. Route tanpa `rate_limit` memakai nilai global dengan limiter terpisah. Request yang tidak cocok dengan route memakai limiter global.
+Nilai yang sama bisa ditulis langsung di route sebagai `rate_limit = { requests_per_second = ..., burst = ..., interval_clean_up = ...  }`. Route yang punya `rate_limit` sendiri tidak memakai limiter global. Route tanpa `rate_limit` memakai nilai global dengan limiter terpisah. Request yang tidak cocok dengan route memakai limiter global.
 
 ## `[config.metrics]`
 

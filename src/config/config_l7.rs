@@ -53,6 +53,8 @@ pub struct TlsConfig {
 pub struct RateLimitConfig {
     pub requests_per_second: u32,
     pub burst: u32,
+    #[serde(default = "default_interval_clean_up")]
+    pub interval_clean_up: u64,
 }
 
 fn default_max_attempt() -> usize {
@@ -61,6 +63,10 @@ fn default_max_attempt() -> usize {
 
 fn default_max_connections() -> usize {
     1024
+}
+
+fn default_interval_clean_up() -> u64 {
+    60
 }
 
 impl L7Config {

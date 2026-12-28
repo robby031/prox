@@ -12,8 +12,6 @@ pub struct RateLimit {
     cleanup: JoinHandle<()>,
 }
 
-const INTERVAL_LIMITER_CLEANUP: Duration = Duration::from_secs(60);
-
 impl RateLimit {
     pub fn new(config: RateLimitConfig) -> Self {
         let rate = NonZeroU32::new(config.requests_per_second)
@@ -25,7 +23,7 @@ impl RateLimit {
         ));
         let cleanup_limiter = Arc::clone(&limiter);
         let cleanup = tokio::spawn(async move {
-            let mut tick = tokio::time::interval(INTERVAL_LIMITER_CLEANUP);
+            let mut tick = tokio::time::interval(Duration::from_secs(config.interval_clean_up));
             loop {
                 tick.tick().await;
                 cleanup_limiter.retain_recent();
@@ -65,6 +63,7 @@ mod tests {
         let limit = RateLimit::new(RateLimitConfig {
             requests_per_second: 1,
             burst: 2,
+            interval_clean_up: 60,
         });
         let first = "127.0.0.1".parse().unwrap();
         let second = "127.0.0.2".parse().unwrap();
@@ -80,6 +79,7 @@ mod tests {
         let limit = RateLimit::new(RateLimitConfig {
             requests_per_second: 1000,
             burst: 1,
+            interval_clean_up: 60,
         });
         assert_eq!(limit.check("127.0.0.1".parse().unwrap()), Ok(()));
         assert_eq!(limit.limiter.len(), 1);

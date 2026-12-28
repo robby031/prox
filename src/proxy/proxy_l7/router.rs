@@ -314,6 +314,7 @@ mod tests {
                 Some(RateLimitConfig {
                     requests_per_second: 1,
                     burst: 2,
+                    interval_clean_up: 60,
                 }),
             ),
         ];
@@ -332,6 +333,7 @@ mod tests {
             Some(RateLimitConfig {
                 requests_per_second: 1,
                 burst: 1,
+                interval_clean_up: 60,
             }),
             None,
             5,
