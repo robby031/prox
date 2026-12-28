@@ -229,6 +229,7 @@ fn build_router(l7: &config::l7::L7Config, secret: Option<String>) -> Result<Arc
         l7.backend_ca_cert.as_deref(),
         &l7.health_path,
         l7.circuit_breaker.clone(),
+        &l7.error_pages,
     )?))
 }
 

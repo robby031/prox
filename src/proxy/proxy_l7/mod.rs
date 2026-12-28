@@ -265,6 +265,7 @@ mod tests {
                 None,
                 "/",
                 None,
+                &HashMap::new(),
             )
             .unwrap(),
         ));
@@ -423,6 +424,7 @@ mod tests {
                 Some(ca_file.path().to_str().unwrap()),
                 "/",
                 None,
+                &HashMap::new(),
             )
             .unwrap(),
         ));
@@ -543,6 +545,7 @@ mod tests {
                 None,
                 "/",
                 None,
+                &HashMap::new(),
             )
             .unwrap(),
         ));
@@ -671,6 +674,7 @@ mod tests {
                 None,
                 "/health",
                 None,
+                &HashMap::new(),
             )
             .unwrap(),
         ));

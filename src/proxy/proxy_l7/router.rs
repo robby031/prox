@@ -5,7 +5,7 @@ use crate::lb::round_robin::RoundRobin;
 use crate::proxy::proxy_l7::health;
 use crate::proxy::proxy_l7::parse_headers;
 use crate::proxy::proxy_l7::rate_limit::RateLimit;
-use crate::proxy::proxy_l7::response::{HttpClient, build_client};
+use crate::proxy::proxy_l7::response::{ErrorPages, HttpClient, build_client};
 
 use anyhow::Result;
 use hyper::header::{HOST, HeaderMap};
@@ -35,6 +35,7 @@ pub struct L7Router {
     fallback_headers: HeaderMap,
     pub secret: Option<String>,
     pub client: HttpClient,
+    pub error_pages: ErrorPages,
     rate_limit: Option<RateLimit>,
     health_tasks: Vec<JoinHandle<()>>,
 }
@@ -52,6 +53,7 @@ impl L7Router {
         backend_ca_cert: Option<&str>,
         health_path: &str,
         circuit_breaker_cfg: Option<CircuitBreakerConfig>,
+        error_page_paths: &HashMap<String, String>,
     ) -> Result<Self> {
         let mut routes = routes_cfg
             .into_iter()
@@ -104,6 +106,7 @@ impl L7Router {
         let fallback_timeout = Duration::from_millis(fallback_timeout_ms);
         let fallback_headers = parse_headers(&fallback_headers)?;
         let client = build_client(backend_ca_cert)?;
+        let error_pages = ErrorPages::load(error_page_paths)?;
         let rate_limit = rate_limit_cfg.map(RateLimit::new);
         let mut health_tasks = vec![health::spawn(
             Arc::clone(&fallback),
@@ -130,6 +133,7 @@ impl L7Router {
             fallback_headers,
             secret: secret,
             client: client,
+            error_pages,
             rate_limit,
             health_tasks,
         })
@@ -280,6 +284,7 @@ mod tests {
             None,
             "/",
             None,
+            &HashMap::new(),
         )
         .unwrap();
         assert!(router.routes.iter().all(|route| route.health_path == "/"));
@@ -337,6 +342,7 @@ mod tests {
             None,
             "/health",
             None,
+            &HashMap::new(),
         )
         .unwrap();
 
@@ -397,6 +403,7 @@ mod tests {
             None,
             "/",
             None,
+            &HashMap::new(),
         )
         .unwrap();
         let ip = "127.0.0.1".parse().unwrap();
@@ -447,6 +454,7 @@ mod tests {
             None,
             "/",
             None,
+            &HashMap::new(),
         )
         .unwrap();
 

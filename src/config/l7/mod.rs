@@ -17,6 +17,7 @@ use crate::lb::Balance;
 use anyhow::{Context, Result, ensure};
 use hyper::Uri;
 use serde::Deserialize;
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct L7Config {
@@ -34,6 +35,8 @@ pub struct L7Config {
     pub headers: HeadersConfig,
     pub rate_limit: Option<RateLimitConfig>,
     pub circuit_breaker: Option<CircuitBreakerConfig>,
+    #[serde(default)]
+    pub error_pages: HashMap<String, String>,
     pub tls: Option<TlsConfig>,
     pub backend_ca_cert: Option<String>,
     #[serde(default = "default_max_connections")]

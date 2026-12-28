@@ -1,10 +1,13 @@
 use anyhow::Result;
+use anyhow::{Context as _, ensure};
 use http_body_util::{BodyExt, Full, combinators::BoxBody};
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
 use hyper::{Response, StatusCode};
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::{Client, connect::HttpConnector};
 use hyper_util::rt::TokioExecutor;
+use std::collections::HashMap;
+use std::fs;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -16,6 +19,42 @@ use crate::proxy::proxy_l7::tls::load_backend_ca;
 pub type RespBody = BoxBody<Bytes, hyper::Error>;
 pub type ReqBody = BoxBody<Bytes, Box<dyn std::error::Error + Send + Sync>>;
 pub type HttpClient = Client<HttpsConnector<HttpConnector>, ReqBody>;
+
+pub struct ErrorPages {
+    pages: HashMap<StatusCode, Bytes>,
+}
+
+impl ErrorPages {
+    pub fn load(paths: &HashMap<String, String>) -> Result<Self> {
+        let mut pages = HashMap::new();
+        for (code, path) in paths {
+            let status = code
+                .parse::<StatusCode>()
+                .with_context(|| format!("invalid error page status: {code}"))?;
+            ensure!(
+                status.is_client_error() || status.is_server_error(),
+                "error page status must be 4xx or 5xx: {code}"
+            );
+            let page =
+                fs::read(path).with_context(|| format!("failed to read error page: {path}"))?;
+            pages.insert(status, Bytes::from(page));
+        }
+        Ok(Self { pages })
+    }
+
+    pub fn response(&self, status: StatusCode, msg: &str) -> Response<RespBody> {
+        let body = self.pages.get(&status).cloned().unwrap_or_else(|| {
+            Bytes::from(format!(
+                "<!doctype html><html><head><meta charset=\"utf-8\"><title>{status}</title></head><body><h1>{status}</h1><p>{msg}</p></body></html>"
+            ))
+        });
+        Response::builder()
+            .status(status)
+            .header("content-type", "text/html; charset=utf-8")
+            .body(Full::new(body).map_err(|never| match never {}).boxed())
+            .unwrap()
+    }
+}
 
 pub fn build_client(backend_ca_cert: Option<&str>) -> Result<HttpClient> {
     let mut roots = rustls::RootCertStore::empty();
@@ -95,24 +134,38 @@ pub fn tracked_body(body: Incoming, guard: BackendGuard, record_error: bool) -> 
     GuardedBody::new(body, guard, record_error).boxed()
 }
 
-pub fn text_response(status: StatusCode, msg: &str) -> Response<RespBody> {
-    let body = Full::new(Bytes::from(msg.to_string()))
-        .map_err(|never| match never {})
-        .boxed();
-
-    Response::builder()
-        .status(status)
-        .header("content-type", "text/plain; charset=utf-8")
-        .body(body)
-        .unwrap()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::lb::Balance;
     use crate::lb::round_robin::RoundRobin;
     use std::sync::Arc;
+
+    #[tokio::test]
+    async fn error_pages_use_custom_html_or_default() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), "<h1>Maintenance</h1>").unwrap();
+        let paths = HashMap::from([("503".to_string(), file.path().to_str().unwrap().to_string())]);
+        let pages = ErrorPages::load(&paths).unwrap();
+
+        let custom = pages.response(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+        assert_eq!(custom.headers()["content-type"], "text/html; charset=utf-8");
+        assert_eq!(
+            custom.into_body().collect().await.unwrap().to_bytes(),
+            "<h1>Maintenance</h1>"
+        );
+
+        let fallback = pages.response(StatusCode::BAD_GATEWAY, "upstream error");
+        let body = fallback.into_body().collect().await.unwrap().to_bytes();
+        assert!(
+            std::str::from_utf8(&body)
+                .unwrap()
+                .contains("<h1>502 Bad Gateway</h1>")
+        );
+
+        assert!(ErrorPages::load(&HashMap::from([("200".into(), "missing.html".into())])).is_err());
+        assert!(ErrorPages::load(&HashMap::from([("502".into(), "missing.html".into())])).is_err());
+    }
 
     struct ErrorBody;
 

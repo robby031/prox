@@ -28,6 +28,14 @@ timeout_ms = 10000
 # Opsional; graceful_shutdown_timeout_sec default 10 sec
 # graceful_shutdown_timeout_sec = 10
 
+# Opsional; halaman HTML untuk error yang dibuat proxy, berdasarkan status HTTP.
+# [config.l7.error_pages]
+# "413" = "errors/413.html"
+# "429" = "errors/429.html"
+# "502" = "errors/502.html"
+# "503" = "errors/503.html"
+# "504" = "errors/504.html"
+
 # Opsional; circuit breaker per backend. Aktif jika kedua nilai diisi.
 # [config.l7.circuit_breaker]
 # failure_threshold = 3

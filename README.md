@@ -32,6 +32,7 @@ Proxy HTTP level 7 dengan routing, retry, rate limit, dan TLS opsional.
 | `headers`                       | kosong        | Header tambahan untuk request ke backend fallback.                                                                                       |
 | `rate_limit`                    | tidak aktif   | Rate limit global per IP klien.                                                                                                          |
 | `circuit_breaker`               | tidak aktif   | Circuit breaker per backend di pool fallback. Diatur lewat `[config.l7.circuit_breaker]`.                                                |
+| `error_pages`                   | kosong        | File HTML untuk status error yang dibuat proxy. Diatur lewat `[config.l7.error_pages]`.                                                  |
 | `tls`                           | tidak aktif   | Mengaktifkan HTTPS pada listener. Tanpa ini listener melayani HTTP biasa.                                                                |
 | `backend_ca_cert`               | tidak ada     | Path file CA PEM tambahan untuk memverifikasi sertifikat backend HTTPS.                                                                  |
 | `max_connections`               | `1024`        | Jumlah maksimal koneksi aktif yang ditangani bersamaan. Koneksi baru menunggu sampai ada slot kosong.                                    |
@@ -43,6 +44,8 @@ Proxy HTTP level 7 dengan routing, retry, rate limit, dan TLS opsional.
 Health check default mengirim `GET /` setiap 5 detik ke pool fallback dan setiap pool route. Hanya status `200` yang dianggap sehat; status lain, error koneksi, dan timeout menandai backend down. Jika semua backend down, load balancer tetap mencoba salah satunya selama circuit breaker backend itu tidak sedang cooldown. Request yang gagal karena error koneksi atau timeout diulang ke backend lain jika metode idempotent, body kosong, dan `max_attempt` masih tersisa. Respons sukses dari backend diberi header `x-proxy: prox`.
 
 Body request diteruskan secara streaming dan dibatasi oleh `max_body_bytes`. Request dengan `Content-Length` di atas batas langsung mendapat `413`. Jika body yang dikirim secara streaming melewati batas, penerusan dihentikan dan proxy mengembalikan `413` bila respons backend belum dikirim.
+
+Error yang dibuat proxy (`413`, `429`, `502`, `503`, `504`) memakai halaman HTML bawaan. Untuk menggantinya, isi `[config.l7.error_pages]` dengan pasangan kode status dan path file HTML, misalnya `"503" = "errors/503.html"`. File dibaca saat startup dan saat reload; path yang tidak dapat dibaca atau kode selain `4xx`/`5xx` membuat konfigurasi gagal. Respons error dari backend diteruskan tanpa mengganti body-nya.
 
 Backend HTTPS memakai root CA publik bawaan dan memverifikasi nama host pada URL backend. Untuk CA internal, isi `backend_ca_cert` dengan file sertifikat CA PEM. File ini ditambahkan ke root CA publik. Health check HTTPS menggunakan verifikasi sertifikat yang sama.
 
@@ -103,7 +106,7 @@ Header hop-by-hop seperti `connection`, `keep-alive`, `transfer-encoding`, `upgr
 | `burst`             | wajib   | Jumlah request beruntun yang boleh melewati batas. Harus lebih dari 0. |
 | `interval_clean_up` | `60`    | State IP yang tidak aktif dibersihkan default setiap 60 detik          |
 
-Rate limit dihitung per IP klien dengan token bucket. Request yang melewati batas mendapat status `429` dengan body `rate limit exceeded` dan header `Retry-After` berisi jumlah detik sampai boleh mencoba lagi, minimal 1. State IP yang tidak aktif dibersihkan default setiap 60 detik.
+Rate limit dihitung per IP klien dengan token bucket. Request yang melewati batas mendapat status `429` dan header `Retry-After` berisi jumlah detik sampai boleh mencoba lagi, minimal 1. State IP yang tidak aktif dibersihkan default setiap 60 detik.
 
 Nilai yang sama bisa ditulis langsung di route sebagai `rate_limit = { requests_per_sec = ..., burst = ..., interval_clean_up = ...  }`. Route yang punya `rate_limit` sendiri tidak memakai limiter global. Route tanpa `rate_limit` memakai nilai global dengan limiter terpisah. Request yang tidak cocok dengan route memakai limiter global.
 
@@ -139,6 +142,6 @@ Environment variable opsional. Jika diisi dan tidak kosong, setiap request ke ba
 
 Sinyal `SIGHUP` membaca ulang `config.toml`. Jika file tidak valid atau validasi gagal, konfigurasi lama tetap dipakai dan reload dilewati.
 
-Perubahan yang diterapkan tanpa restart: `backends`, `balance`, `timeout_ms`, `max_attempt`, `routes`, `headers`, `rate_limit`, `circuit_breaker`, `health_path`, dan `backend_ca_cert`.
+Perubahan yang diterapkan tanpa restart: `backends`, `balance`, `timeout_ms`, `max_attempt`, `routes`, `headers`, `rate_limit`, `circuit_breaker`, `error_pages`, `health_path`, dan `backend_ca_cert`.
 
 Perubahan yang butuh restart dan tidak diterapkan saat reload: `listen_addr` pada L4, L7, dan metrics, blok `tls`, `max_connections`, `max_body_bytes`, `graceful_shutdown_timeout_sec`, `header_read_timeout_sec`, serta menambah atau menghapus `[config.l4]` atau `[config.l7]`.
