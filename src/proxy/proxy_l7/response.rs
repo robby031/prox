@@ -210,31 +210,26 @@ mod tests {
         assert_eq!(Arc::strong_count(&lb), 1);
     }
 
-    #[tokio::test]
-    async fn failed_response_body_opens_circuit() {
-        let lb = Arc::new(RoundRobin::new_with_circuit(
+    fn circuit_lb(cooldown: std::time::Duration) -> Arc<RoundRobin> {
+        Arc::new(RoundRobin::new_with_circuit(
             "test",
             vec!["a:1".into()],
             100,
             Balance::RoundRobin,
-            Some((1, std::time::Duration::from_secs(1))),
-        ));
+            Some((1, cooldown)),
+        ))
+    }
+
+    #[tokio::test]
+    async fn response_body_updates_circuit_breaker() {
+        let lb = circuit_lb(std::time::Duration::from_secs(1));
         let (_, guard) = lb.reserve_available().unwrap();
         let mut body = GuardedBody::new(ErrorBody, guard, true);
 
         assert!(body.frame().await.unwrap().is_err());
         assert!(lb.reserve_available().is_none());
-    }
 
-    #[tokio::test]
-    async fn half_open_probe_waits_for_response_body() {
-        let lb = Arc::new(RoundRobin::new_with_circuit(
-            "test",
-            vec!["a:1".into()],
-            100,
-            Balance::RoundRobin,
-            Some((1, std::time::Duration::from_millis(20))),
-        ));
+        let lb = circuit_lb(std::time::Duration::from_millis(20));
         let (_, guard) = lb.reserve_available().unwrap();
         guard.record_failure();
         tokio::time::sleep(std::time::Duration::from_millis(30)).await;

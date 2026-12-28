@@ -110,41 +110,11 @@ mod tests {
     }
 
     #[test]
-    fn signature_changes_when_input_changes() {
-        let a = sign(b"s", 1, "GET", "/a");
-        assert_eq!(a, sign(b"s", 1, "GET", "/a"));
-        assert_ne!(a, sign(b"s", 1, "GET", "/b"));
-        assert_ne!(a, sign(b"lain", 1, "GET", "/a"));
-    }
-
-    #[test]
-    fn forwarded_host_uses_original_host() {
-        let request = hyper::Request::builder()
-            .uri("/")
-            .header(hyper::header::HOST, "API.Localhost:8080")
-            .header(X_FORWARDED_HOST, "spoofed.localhost")
-            .body(())
-            .unwrap();
-        let (parts, _) = request.into_parts();
-        let headers = build_headers(
-            &parts,
-            &HeaderMap::new(),
-            "127.0.0.1:3000",
-            "127.0.0.1".parse().unwrap(),
-            "http",
-            "/",
-            None,
-            None,
-        );
-
-        assert_eq!(headers.get(hyper::header::HOST).unwrap(), "127.0.0.1:3000");
-        assert_eq!(headers.get(X_FORWARDED_HOST).unwrap(), "API.Localhost:8080");
-    }
-
-    #[test]
-    fn forwarded_prefix_and_signature_use_backend_path() {
+    fn forwarded_headers_and_signature_follow_backend_path() {
         let request = hyper::Request::builder()
             .uri("/api/users?page=2")
+            .header(hyper::header::HOST, "API.Localhost:8080")
+            .header(X_FORWARDED_HOST, "spoofed.localhost")
             .header(X_FORWARDED_PREFIX, "/spoofed")
             .body(())
             .unwrap();
@@ -168,6 +138,8 @@ mod tests {
             .unwrap();
         let signature = headers.get(X_PROXY_SIGNATURE).unwrap().to_str().unwrap();
 
+        assert_eq!(headers.get(hyper::header::HOST).unwrap(), "127.0.0.1:3000");
+        assert_eq!(headers.get(X_FORWARDED_HOST).unwrap(), "API.Localhost:8080");
         assert_eq!(headers.get(X_FORWARDED_PREFIX).unwrap(), "/api");
         assert_eq!(
             signature,
@@ -177,6 +149,11 @@ mod tests {
             signature,
             sign(b"secret", timestamp, "GET", "/api/users?page=2")
         );
+
+        let a = sign(b"s", 1, "GET", "/a");
+        assert_eq!(a, sign(b"s", 1, "GET", "/a"));
+        assert_ne!(a, sign(b"s", 1, "GET", "/b"));
+        assert_ne!(a, sign(b"lain", 1, "GET", "/a"));
 
         let unstripped = build_headers(
             &parts,

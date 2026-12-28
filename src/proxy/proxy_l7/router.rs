@@ -230,24 +230,8 @@ pub fn prefix_matches(path: &str, prefix: &str) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn prefix_matches_segment_boundary() {
-        assert!(prefix_matches("/api", "/api"));
-        assert!(prefix_matches("/api/users", "/api"));
-        assert!(!prefix_matches("/apixyz", "/api"));
-        assert!(!prefix_matches("/", "/api"));
-        assert!(prefix_matches("/apapun", "/"));
-    }
-
-    #[test]
-    fn host_name_ignores_port() {
-        assert_eq!(host_name("API.Localhost:8080"), "API.Localhost");
-        assert_eq!(host_name("[::1]:8080"), "[::1]");
-    }
-
-    #[tokio::test]
-    async fn host_routes_win_before_generic_routes() {
-        let route = |host: Option<&str>, prefix: &str| RouteConfig {
+    fn route(host: Option<&str>, prefix: &str) -> RouteConfig {
+        RouteConfig {
             prefix: prefix.into(),
             strip_prefix: false,
             host: host.map(str::to_string),
@@ -261,29 +245,30 @@ mod tests {
             rate_limit: None,
             health_path: None,
             circuit_breaker: None,
-        };
-        let routes = vec![
-            route(None, "/"),
-            route(None, "/api"),
-            route(None, "/api/deep"),
-            route(Some("api.localhost"), "/"),
-            route(Some("api.localhost"), "/api"),
-            route(Some("other.localhost"), "/"),
-            route(Some(""), "/public"),
-        ];
-        let fallback = Arc::new(RoundRobin::new(
+        }
+    }
+
+    fn fallback() -> Arc<RoundRobin> {
+        Arc::new(RoundRobin::new(
             "l7",
             vec!["127.0.0.1:1".into()],
             100,
             crate::lb::Balance::RoundRobin,
-        ));
-        let router = L7Router::new(
+        ))
+    }
+
+    fn router(
+        routes: Vec<RouteConfig>,
+        fallback: Arc<RoundRobin>,
+        rate_limit: Option<RateLimitConfig>,
+    ) -> L7Router {
+        L7Router::new(
             routes,
             fallback,
             100,
             1,
             HashMap::new(),
-            None,
+            rate_limit,
             None,
             5,
             None,
@@ -291,11 +276,53 @@ mod tests {
             None,
             &HashMap::new(),
         )
-        .unwrap();
-        assert!(router.routes.iter().all(|route| route.health_path == "/"));
+        .unwrap()
+    }
+
+    #[test]
+    fn route_matching_helpers_respect_segment_boundaries_and_ports() {
+        assert!(prefix_matches("/api", "/api"));
+        assert!(prefix_matches("/api/users", "/api"));
+        assert!(!prefix_matches("/apixyz", "/api"));
+        assert!(!prefix_matches("/", "/api"));
+        assert!(prefix_matches("/apapun", "/"));
+
+        assert_eq!(host_name("API.Localhost:8080"), "API.Localhost");
+        assert_eq!(host_name("[::1]:8080"), "[::1]");
+    }
+
+    #[tokio::test]
+    async fn host_routes_and_route_settings_are_selected() {
+        let mut api = route(None, "/api");
+        api.strip_prefix = true;
+        api.health_path = Some("/ready".into());
+        let routes = vec![
+            route(None, "/"),
+            api,
+            route(None, "/api/deep"),
+            route(Some("api.localhost"), "/"),
+            route(Some("api.localhost"), "/api"),
+            route(Some("other.localhost"), "/"),
+            route(Some(""), "/public"),
+        ];
+        let router = router(routes, fallback(), None);
+        assert_eq!(
+            router
+                .routes
+                .iter()
+                .filter(|route| route.health_path == "/")
+                .count(),
+            router.routes.len() - 1
+        );
+        let api = router
+            .routes
+            .iter()
+            .find(|route| route.host.is_none() && route.prefix == "/api")
+            .unwrap();
+        assert_eq!(api.health_path, "/ready");
+
         let mut headers = HeaderMap::new();
         headers.insert(HOST, "API.LOCALHOST:8080".parse().unwrap());
-
         assert_eq!(
             router.select_pool("/api/test", &headers).0.name(),
             "api.localhost/api"
@@ -308,113 +335,35 @@ mod tests {
             router.select_pool("/other", &headers).0.name(),
             "api.localhost/"
         );
+
         headers.insert(HOST, "unknown.localhost".parse().unwrap());
-        assert_eq!(router.select_pool("/api/test", &headers).0.name(), "/api");
+        let (pool, _, _, _, stripped) = router.select_pool("/api/test", &headers);
+        assert_eq!(pool.name(), "/api");
+        assert_eq!(stripped, Some("/api"));
         assert_eq!(router.select_pool("/public", &headers).0.name(), "/public");
-        assert_eq!(router.select_pool("/other", &headers).0.name(), "/");
-    }
-
-    #[tokio::test]
-    async fn selected_route_exposes_prefix_to_strip() {
-        let route = RouteConfig {
-            prefix: "/api".into(),
-            strip_prefix: true,
-            host: None,
-            backends: vec!["127.0.0.1:1".into()],
-            backup_backends: Vec::new(),
-            backend_weights: HashMap::new(),
-            balance: crate::lb::Balance::RoundRobin,
-            timeout_ms: 100,
-            max_attempt: 1,
-            headers: HashMap::new(),
-            rate_limit: None,
-            health_path: Some("/ready".into()),
-            circuit_breaker: None,
-        };
-        let fallback = Arc::new(RoundRobin::new(
-            "l7",
-            vec!["127.0.0.1:1".into()],
-            100,
-            crate::lb::Balance::RoundRobin,
-        ));
-        let router = L7Router::new(
-            vec![route],
-            fallback,
-            100,
-            1,
-            HashMap::new(),
-            None,
-            None,
-            5,
-            None,
-            "/health",
-            None,
-            &HashMap::new(),
-        )
-        .unwrap();
-
-        assert_eq!(
-            router.select_pool("/api/users", &HeaderMap::new()).4,
-            Some("/api")
-        );
-        assert_eq!(router.select_pool("/other", &HeaderMap::new()).4, None);
-        assert_eq!(router.routes[0].health_path, "/ready");
+        let (pool, _, _, _, stripped) = router.select_pool("/other", &headers);
+        assert_eq!(pool.name(), "/");
+        assert_eq!(stripped, None);
     }
 
     #[tokio::test]
     async fn route_rate_limit_overrides_independent_fallback() {
-        let route = |prefix: &str, host: Option<&str>, rate_limit| RouteConfig {
-            prefix: prefix.into(),
-            strip_prefix: false,
-            host: host.map(str::to_string),
-            backends: vec!["127.0.0.1:1".into()],
-            backup_backends: Vec::new(),
-            backend_weights: HashMap::new(),
-            balance: crate::lb::Balance::RoundRobin,
-            timeout_ms: 100,
-            max_attempt: 1,
-            headers: HashMap::new(),
-            rate_limit,
-            health_path: None,
-            circuit_breaker: None,
-        };
-        let routes = vec![
-            route("/api", None, None),
-            route(
-                "/api",
-                Some("limited.localhost"),
-                Some(RateLimitConfig {
-                    requests_per_sec: 1,
-                    burst: 2,
-                    interval_clean_up: 60,
-                }),
-            ),
-        ];
-        let fallback = Arc::new(RoundRobin::new(
-            "l7",
-            vec!["127.0.0.1:1".into()],
-            100,
-            crate::lb::Balance::RoundRobin,
-        ));
-        let router = L7Router::new(
+        let mut limited = route(Some("limited.localhost"), "/api");
+        limited.rate_limit = Some(RateLimitConfig {
+            requests_per_sec: 1,
+            burst: 2,
+            interval_clean_up: 60,
+        });
+        let routes = vec![route(None, "/api"), limited];
+        let router = router(
             routes,
-            fallback,
-            100,
-            1,
-            HashMap::new(),
+            fallback(),
             Some(RateLimitConfig {
                 requests_per_sec: 1,
                 burst: 1,
                 interval_clean_up: 60,
             }),
-            None,
-            5,
-            None,
-            "/",
-            None,
-            &HashMap::new(),
-        )
-        .unwrap();
+        );
         let ip = "127.0.0.1".parse().unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(HOST, "limited.localhost".parse().unwrap());
@@ -438,36 +387,9 @@ mod tests {
             100,
             crate::lb::Balance::RoundRobin,
         ));
-        let route = RouteConfig {
-            prefix: "/api".into(),
-            strip_prefix: false,
-            host: None,
-            backends: vec!["127.0.0.1:2".into()],
-            backup_backends: Vec::new(),
-            backend_weights: HashMap::new(),
-            balance: crate::lb::Balance::RoundRobin,
-            timeout_ms: 100,
-            max_attempt: 1,
-            headers: HashMap::new(),
-            rate_limit: None,
-            health_path: None,
-            circuit_breaker: None,
-        };
-        let router = L7Router::new(
-            vec![route],
-            fallback,
-            100,
-            1,
-            HashMap::new(),
-            None,
-            None,
-            5,
-            None,
-            "/",
-            None,
-            &HashMap::new(),
-        )
-        .unwrap();
+        let mut route = route(None, "/api");
+        route.backends = vec!["127.0.0.1:2".into()];
+        let router = router(vec![route], fallback, None);
 
         router.stop_tasks();
         for task in &router.health_tasks {

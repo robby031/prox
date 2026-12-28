@@ -286,25 +286,14 @@ mod tests {
 
     #[test]
     fn strips_route_prefix_and_keeps_query() {
-        assert_eq!(
-            forward_path_query(&"/api/users".parse().unwrap(), Some("/api")),
-            "/users"
-        );
-        assert_eq!(
-            forward_path_query(&"/api".parse().unwrap(), Some("/api")),
-            "/"
-        );
-        assert_eq!(
-            forward_path_query(&"/api/users?page=2".parse().unwrap(), Some("/api")),
-            "/users?page=2"
-        );
-        assert_eq!(
-            forward_path_query(&"/users?page=2".parse().unwrap(), Some("/")),
-            "/users?page=2"
-        );
-        assert_eq!(
-            forward_path_query(&"/api/users?page=2".parse().unwrap(), None),
-            "/api/users?page=2"
-        );
+        for (uri, prefix, expected) in [
+            ("/api/users", Some("/api"), "/users"),
+            ("/api", Some("/api"), "/"),
+            ("/api/users?page=2", Some("/api"), "/users?page=2"),
+            ("/users?page=2", Some("/"), "/users?page=2"),
+            ("/api/users?page=2", None, "/api/users?page=2"),
+        ] {
+            assert_eq!(forward_path_query(&uri.parse().unwrap(), prefix), expected);
+        }
     }
 }

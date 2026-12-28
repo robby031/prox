@@ -107,20 +107,13 @@ mod tests {
         ));
         let client = build_client(None).unwrap();
 
-        check(&lb, &client, "/health", Duration::from_secs(1)).await;
-        for _ in 0..2 {
-            assert_eq!(lb.reserve_available().unwrap().0, second.to_string());
+        for (status, expected, checks) in [(503, second, 2), (201, second, 2), (200, first, 1)] {
+            first_status.store(status, Ordering::Relaxed);
+            check(&lb, &client, "/health", Duration::from_secs(1)).await;
+            for _ in 0..checks {
+                assert_eq!(lb.reserve_available().unwrap().0, expected.to_string());
+            }
         }
-
-        first_status.store(201, Ordering::Relaxed);
-        check(&lb, &client, "/health", Duration::from_secs(1)).await;
-        for _ in 0..2 {
-            assert_eq!(lb.reserve_available().unwrap().0, second.to_string());
-        }
-
-        first_status.store(200, Ordering::Relaxed);
-        check(&lb, &client, "/health", Duration::from_secs(1)).await;
-        assert_eq!(lb.reserve_available().unwrap().0, first.to_string());
 
         first_task.abort();
         second_task.abort();

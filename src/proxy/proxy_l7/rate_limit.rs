@@ -58,13 +58,17 @@ impl Drop for RateLimit {
 mod tests {
     use super::*;
 
+    fn limit(requests_per_sec: u32, burst: u32) -> RateLimit {
+        RateLimit::new(RateLimitConfig {
+            requests_per_sec,
+            burst,
+            interval_clean_up: 60,
+        })
+    }
+
     #[tokio::test]
     async fn limits_each_ip_independently() {
-        let limit = RateLimit::new(RateLimitConfig {
-            requests_per_sec: 1,
-            burst: 2,
-            interval_clean_up: 60,
-        });
+        let limit = limit(1, 2);
         let first = "127.0.0.1".parse().unwrap();
         let second = "127.0.0.2".parse().unwrap();
 
@@ -76,11 +80,7 @@ mod tests {
 
     #[tokio::test]
     async fn stale_ip_state_can_be_removed() {
-        let limit = RateLimit::new(RateLimitConfig {
-            requests_per_sec: 1000,
-            burst: 1,
-            interval_clean_up: 60,
-        });
+        let limit = limit(1000, 1);
         assert_eq!(limit.check("127.0.0.1".parse().unwrap()), Ok(()));
         assert_eq!(limit.limiter.len(), 1);
 
