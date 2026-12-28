@@ -108,6 +108,11 @@ async fn main() -> Result<()> {
                 if current.max_connections != next.max_connections {
                     tracing::warn!("config.l7.max_connections changed; restart required");
                 }
+                if current.headers.header_read_timeout_sec != next.headers.header_read_timeout_sec {
+                    tracing::warn!(
+                        "config.l7.headers.header_read_timeout_sec changed; restart required"
+                    );
+                }
             }
             if initial_cfg.metrics.listen_addr != updated.metrics.listen_addr {
                 tracing::warn!("config.metrics.listen_addr changed; restart required");
@@ -170,6 +175,7 @@ async fn main() -> Result<()> {
                 tls,
                 shutdown.clone(),
                 l7.max_connections,
+                l7.headers.header_read_timeout_sec,
             )
             .await?;
         }
@@ -194,7 +200,7 @@ fn build_router(l7: &config::l7::L7Config, secret: Option<String>) -> Result<Arc
         fallback,
         l7.timeout_ms,
         l7.max_attempt,
-        l7.headers.clone(),
+        l7.headers.values.clone(),
         l7.rate_limit.clone(),
         secret,
         l7.interval_health,

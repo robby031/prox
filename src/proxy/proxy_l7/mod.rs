@@ -26,7 +26,6 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_secs(100);
-const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub async fn run(
@@ -35,6 +34,7 @@ pub async fn run(
     tls: Option<(TlsAcceptor, u64)>,
     shutdown: CancellationToken,
     max_connections: usize,
+    header_read_timeout_sec: u64,
 ) -> Result<()> {
     let listener = TcpListener::bind(listen_addr).await?;
     tracing::info!("L7 proxy listening on {listen_addr}");
@@ -65,6 +65,7 @@ pub async fn run(
         let router = Arc::clone(&router);
         let shutdown = shutdown.clone();
         let tls = tls.clone();
+        let read_timeout = header_read_timeout_sec;
 
         tracker.spawn(async move {
             let _permit = permit;
@@ -76,12 +77,14 @@ pub async fn run(
                     )
                     .await
                     {
-                        Ok(Ok(s)) => serve_conn(s, router, peer.ip(), "https", shutdown).await,
+                        Ok(Ok(s)) => {
+                            serve_conn(s, router, peer.ip(), "https", shutdown, read_timeout).await
+                        }
                         Ok(Err(e)) => tracing::warn!("TLS handshake failed: {e}"),
                         Err(_) => tracing::warn!("TLS handshake timeout"),
                     }
                 }
-                None => serve_conn(stream, router, peer.ip(), "http", shutdown).await,
+                None => serve_conn(stream, router, peer.ip(), "http", shutdown, read_timeout).await,
             }
         });
     }
@@ -103,13 +106,14 @@ async fn serve_conn<S>(
     ip: std::net::IpAddr,
     proto: &'static str,
     shutdown: CancellationToken,
+    read_timeout: u64,
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let service = service_fn(move |req| access_log(router.load_full(), req, ip, proto));
     let conn = http1::Builder::new()
         .timer(TokioTimer::new())
-        .header_read_timeout(HEADER_READ_TIMEOUT)
+        .header_read_timeout(Duration::from_secs(read_timeout))
         .serve_connection(TokioIo::new(stream), service)
         .with_upgrades();
     tokio::pin!(conn);

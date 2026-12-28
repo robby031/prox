@@ -14,7 +14,7 @@ pub struct RateLimit {
 
 impl RateLimit {
     pub fn new(config: RateLimitConfig) -> Self {
-        let rate = NonZeroU32::new(config.requests_per_second)
+        let rate = NonZeroU32::new(config.requests_per_sec)
             .expect("rate limit config must be validated before construction");
         let burst = NonZeroU32::new(config.burst)
             .expect("rate limit config must be validated before construction");
@@ -61,7 +61,7 @@ mod tests {
     #[tokio::test]
     async fn limits_each_ip_independently() {
         let limit = RateLimit::new(RateLimitConfig {
-            requests_per_second: 1,
+            requests_per_sec: 1,
             burst: 2,
             interval_clean_up: 60,
         });
@@ -77,7 +77,7 @@ mod tests {
     #[tokio::test]
     async fn stale_ip_state_can_be_removed() {
         let limit = RateLimit::new(RateLimitConfig {
-            requests_per_second: 1000,
+            requests_per_sec: 1000,
             burst: 1,
             interval_clean_up: 60,
         });

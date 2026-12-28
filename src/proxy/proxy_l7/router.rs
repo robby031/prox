@@ -313,7 +313,7 @@ mod tests {
                 "/api",
                 Some("limited.localhost"),
                 Some(RateLimitConfig {
-                    requests_per_second: 1,
+                    requests_per_sec: 1,
                     burst: 2,
                     interval_clean_up: 60,
                 }),
@@ -332,7 +332,7 @@ mod tests {
             1,
             HashMap::new(),
             Some(RateLimitConfig {
-                requests_per_second: 1,
+                requests_per_sec: 1,
                 burst: 1,
                 interval_clean_up: 60,
             }),

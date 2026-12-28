@@ -66,7 +66,7 @@ Sertifikat dan key dibaca saat startup. Handshake TLS default 5 detik. Tidak ada
 
 ## `[config.l7.headers]`
 
-Pasangan `nama = "nilai"` yang ditambahkan ke semua request ke backend fallback. Header dengan nama sama menimpa header dari klien.
+Pasangan `nama = "nilai"` yang ditambahkan ke semua request ke backend fallback. Header dengan nama sama menimpa header dari klien. `header_read_timeout_sec` mengatur batas waktu membaca header request dalam detik (default `10`, harus lebih dari 0) dan tidak diteruskan ke backend.
 
 Header berikut dikelola proxy dan menimpa nilai dari konfigurasi atau klien:
 
@@ -81,15 +81,15 @@ Header hop-by-hop seperti `connection`, `keep-alive`, `transfer-encoding`, `upgr
 
 ## `[config.l7.rate_limit]`
 
-| Field                 | Default | Perilaku                                                               |
-| --------------------- | ------- | ---------------------------------------------------------------------- |
-| `requests_per_second` | wajib   | Jumlah request per detik per IP klien. Harus 1 sampai 1000000000.      |
-| `burst`               | wajib   | Jumlah request beruntun yang boleh melewati batas. Harus lebih dari 0. |
-| `interval_clean_up`   | `60`    | State IP yang tidak aktif dibersihkan default setiap 60 detik          |
+| Field               | Default | Perilaku                                                               |
+| ------------------- | ------- | ---------------------------------------------------------------------- |
+| `requests_per_sec`  | wajib   | Jumlah request per detik per IP klien. Harus 1 sampai 1000000000.      |
+| `burst`             | wajib   | Jumlah request beruntun yang boleh melewati batas. Harus lebih dari 0. |
+| `interval_clean_up` | `60`    | State IP yang tidak aktif dibersihkan default setiap 60 detik          |
 
 Rate limit dihitung per IP klien dengan token bucket. Request yang melewati batas mendapat status `429` dengan body `rate limit exceeded` dan header `Retry-After` berisi jumlah detik sampai boleh mencoba lagi, minimal 1. State IP yang tidak aktif dibersihkan default setiap 60 detik.
 
-Nilai yang sama bisa ditulis langsung di route sebagai `rate_limit = { requests_per_second = ..., burst = ..., interval_clean_up = ...  }`. Route yang punya `rate_limit` sendiri tidak memakai limiter global. Route tanpa `rate_limit` memakai nilai global dengan limiter terpisah. Request yang tidak cocok dengan route memakai limiter global.
+Nilai yang sama bisa ditulis langsung di route sebagai `rate_limit = { requests_per_sec = ..., burst = ..., interval_clean_up = ...  }`. Route yang punya `rate_limit` sendiri tidak memakai limiter global. Route tanpa `rate_limit` memakai nilai global dengan limiter terpisah. Request yang tidak cocok dengan route memakai limiter global.
 
 ## `[config.metrics]`
 
@@ -114,4 +114,4 @@ Sinyal `SIGHUP` membaca ulang `config.toml`. Jika file tidak valid atau validasi
 
 Perubahan yang diterapkan tanpa restart: `backends`, `balance`, `timeout_ms`, `max_attempt`, `routes`, `headers`, dan `rate_limit`.
 
-Perubahan yang butuh restart dan tidak diterapkan saat reload: `listen_addr` pada L4, L7, dan metrics, blok `tls`, `max_connections`, serta menambah atau menghapus `[config.l4]` atau `[config.l7]`.
+Perubahan yang butuh restart dan tidak diterapkan saat reload: `listen_addr` pada L4, L7, dan metrics, blok `tls`, `max_connections`, `header_read_timeout_sec`, serta menambah atau menghapus `[config.l4]` atau `[config.l7]`.

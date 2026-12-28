@@ -6,6 +6,10 @@ pub fn default_handshake_timeout() -> u64 {
     5
 }
 
+pub fn default_header_read_timeout_sec() -> u64 {
+    10
+}
+
 pub fn default_interval_clean_up() -> u64 {
     60
 }
