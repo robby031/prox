@@ -1,26 +1,12 @@
 use super::{BackendGuard, RoundRobin};
-use crate::lb::Balance;
 use anyhow::{Result, anyhow};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 impl RoundRobin {
     pub async fn connect_next(self: &Arc<Self>) -> Result<(String, TcpStream, BackendGuard)> {
-        let start_idx = self.counter.fetch_add(1, Ordering::Relaxed) % self.backends.len();
-
-        let all_down = self.healthy.iter().all(|h| !h.load(Ordering::Relaxed));
-
-        let mut candidates: Vec<usize> = (0..self.backends.len())
-            .map(|i| (start_idx + i) % self.backends.len())
-            .filter(|&idx| all_down || self.healthy[idx].load(Ordering::Relaxed))
-            .collect();
-        if self.balance == Balance::LeastConn {
-            candidates.sort_by_key(|&idx| self.active[idx].load(Ordering::Relaxed));
-        }
-
-        for idx in candidates {
+        for idx in self.candidate_indices(false) {
             let addr = &self.backends[idx];
             let guard = BackendGuard::new(self, idx, false);
 

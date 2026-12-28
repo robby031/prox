@@ -8,7 +8,27 @@ use anyhow::{Context, Result, ensure};
 use l4::L4Config;
 use l7::L7Config;
 use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
 use std::fs;
+
+pub fn validate_backend_weights(
+    backends: &[String],
+    backups: &[String],
+    weights: &HashMap<String, u32>,
+) -> Result<()> {
+    let mut addresses = HashSet::new();
+    for address in backends.iter().chain(backups) {
+        ensure!(addresses.insert(address), "duplicate backend: {address}");
+    }
+    for (address, weight) in weights {
+        ensure!(
+            addresses.contains(address),
+            "weight refers to unknown backend: {address}"
+        );
+        ensure!(*weight > 0, "backend weight must be > 0: {address}");
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {

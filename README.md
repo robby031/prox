@@ -10,12 +10,14 @@ Proxy TCP level 4. Meneruskan koneksi mentah ke backend tanpa membaca HTTP.
 | ------------------------------- | ------------- | ------------------------------------------------------------------------------------------- |
 | `listen_addr`                   | wajib         | Alamat yang di-bind untuk menerima koneksi TCP.                                             |
 | `backends`                      | wajib         | Daftar `host:port` backend. Tidak boleh kosong.                                             |
+| `backup_backends`               | kosong        | Backend cadangan yang digunakan setelah semua backend utama tidak tersedia.                 |
+| `backend_weights`               | kosong        | Bobot per alamat backend, default `1`. Bobot harus lebih dari 0.                            |
 | `balance`                       | `round_robin` | Strategi pemilihan backend: `round_robin` atau `least_conn`.                                |
 | `timeout_ms`                    | `2000`        | Batas waktu koneksi TCP ke setiap backend dan batas waktu health check. Harus lebih dari 0. |
 | `interval_health`               | `5`           | Interval health check. Default 5 detik.                                                     |
 | `graceful_shutdown_timeout_sec` | `10`          | Batas waktu menunggu koneksi aktif saat shutdown, dalam detik. Harus lebih dari 0.          |
 
-Health check default berjalan setiap 5 detik dengan mencoba koneksi TCP ke tiap backend. Backend yang gagal dilewati, kecuali semua backend sedang terdeteksi down. Jika koneksi backend gagal atau timeout, proxy mencoba backend berikutnya sampai ada yang berhasil. Jika semua gagal, koneksi klien ditutup.
+Health check default berjalan setiap 5 detik dengan mencoba koneksi TCP ke tiap backend utama dan cadangan. Backend utama yang sehat selalu didahulukan. Jika semua utama down atau gagal dihubungi, proxy mencoba cadangan. Ketika utama pulih, trafik kembali ke utama. Jika semua backend terdeteksi down, proxy tetap mencoba koneksi sebelum menutup koneksi klien.
 
 ## `[config.l7]`
 
@@ -25,6 +27,8 @@ Proxy HTTP level 7 dengan routing, retry, rate limit, dan TLS opsional.
 | ------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | `listen_addr`                   | wajib         | Alamat yang di-bind untuk menerima koneksi HTTP atau HTTPS.                                                                              |
 | `backends`                      | wajib         | Daftar `host:port`, `http://host:port`, atau `https://host:port` pool fallback. Tanpa skema memakai HTTP. Tidak boleh kosong.            |
+| `backup_backends`               | kosong        | Backend cadangan pool fallback, digunakan saat semua backend utama down atau cooldown.                                                   |
+| `backend_weights`               | kosong        | Bobot per alamat backend, default `1`. Bobot harus lebih dari 0.                                                                         |
 | `balance`                       | `round_robin` | Strategi pool fallback: `round_robin` atau `least_conn`.                                                                                 |
 | `timeout_ms`                    | `2000`        | Batas waktu satu percobaan request dan health check ke backend fallback. Harus lebih dari 0.                                             |
 | `max_attempt`                   | `2`           | Jumlah maksimal percobaan ke backend fallback. Harus lebih dari 0. Retry hanya berlaku untuk metode `GET`, `HEAD`, `OPTIONS` tanpa body. |
@@ -41,7 +45,11 @@ Proxy HTTP level 7 dengan routing, retry, rate limit, dan TLS opsional.
 | `health_path`                   | `/`           | Path GET health check untuk pool fallback dan default pool route. Respons harus `200`.                                                   |
 | `graceful_shutdown_timeout_sec` | `10`          | Batas waktu menunggu koneksi aktif saat shutdown, dalam detik. Harus lebih dari 0.                                                       |
 
-Health check default mengirim `GET /` setiap 5 detik ke pool fallback dan setiap pool route. Hanya status `200` yang dianggap sehat; status lain, error koneksi, dan timeout menandai backend down. Jika semua backend down, load balancer tetap mencoba salah satunya selama circuit breaker backend itu tidak sedang cooldown. Request yang gagal karena error koneksi atau timeout diulang ke backend lain jika metode idempotent, body kosong, dan `max_attempt` masih tersisa. Respons sukses dari backend diberi header `x-proxy: prox`.
+Health check default mengirim `GET /` setiap 5 detik ke backend utama dan cadangan di pool fallback dan setiap pool route. Hanya status `200` yang dianggap sehat; status lain, error koneksi, dan timeout menandai backend down. Backend utama yang sehat dan tidak cooldown selalu didahulukan.
+
+Cadangan dipakai saat semua backend utama down atau cooldown, lalu trafik kembali ke utama ketika pulih. Jika semua backend down, load balancer tetap mencoba salah satunya selama circuit breaker backend itu tidak sedang cooldown. Request yang gagal karena error koneksi atau timeout diulang ke backend lain jika metode idempotent, body kosong, dan `max_attempt` masih tersisa. Respons sukses dari backend diberi header `x-proxy: prox`.
+
+Untuk `round_robin`, bobot `3` menerima tiga bagian trafik dibanding bobot `1` dalam tier yang sama. Untuk `least_conn`, pemilihan membandingkan koneksi aktif terhadap bobot. Contoh pada `[config.l7]`: `backup_backends = ["127.0.0.1:3003"]` dan `backend_weights = { "127.0.0.1:3001" = 3, "127.0.0.1:3002" = 1 }`. Alamat di `backend_weights` harus cocok dengan salah satu backend utama atau cadangan dan tidak boleh duplikat antardaftar. Pengaturan yang sama tersedia di `[config.l4]` dan `[[config.l7.routes]]`.
 
 Body request diteruskan secara streaming dan dibatasi oleh `max_body_bytes`. Request dengan `Content-Length` di atas batas langsung mendapat `413`. Jika body yang dikirim secara streaming melewati batas, penerusan dihentikan dan proxy mengembalikan `413` bila respons backend belum dikirim.
 
@@ -60,6 +68,8 @@ Route memilih pool backend berdasarkan `host` dan `prefix`. Route dengan `host` 
 | `prefix`          | wajib           | Awalan path yang harus dimulai dengan `/`. Cocok pada batas segmen, jadi `/api` cocok untuk `/api` dan `/api/users`, bukan `/apixyz`.                                                         |
 | `host`            | tidak ada       | Host yang harus cocok, tanpa peduli huruf besar kecil dan tanpa port. Jika kosong atau tidak diisi, route berlaku untuk semua host.                                                           |
 | `backends`        | wajib           | Daftar `host:port`, `http://host:port`, atau `https://host:port` untuk pool route ini. Tanpa skema memakai HTTP. Tidak boleh kosong.                                                          |
+| `backup_backends` | kosong          | Backend cadangan yang dipakai jika semua backend utama route down atau cooldown.                                                                                                              |
+| `backend_weights` | kosong          | Bobot per alamat backend route, default `1`.                                                                                                                                                  |
 | `balance`         | `round_robin`   | Strategi pool route: `round_robin` atau `least_conn`.                                                                                                                                         |
 | `timeout_ms`      | `2000`          | Batas waktu satu percobaan request dan health check ke backend route. Harus lebih dari 0.                                                                                                     |
 | `health_path`     | mewarisi L7     | Path GET health check khusus route. Jika tidak diisi, memakai `health_path` dari `[config.l7]`.                                                                                               |
@@ -142,6 +152,6 @@ Environment variable opsional. Jika diisi dan tidak kosong, setiap request ke ba
 
 Sinyal `SIGHUP` membaca ulang `config.toml`. Jika file tidak valid atau validasi gagal, konfigurasi lama tetap dipakai dan reload dilewati.
 
-Perubahan yang diterapkan tanpa restart: `backends`, `balance`, `timeout_ms`, `max_attempt`, `routes`, `headers`, `rate_limit`, `circuit_breaker`, `error_pages`, `health_path`, dan `backend_ca_cert`.
+Perubahan yang diterapkan tanpa restart: `backends`, `backup_backends`, `backend_weights`, `balance`, `timeout_ms`, `max_attempt`, `routes`, `headers`, `rate_limit`, `circuit_breaker`, `error_pages`, `health_path`, dan `backend_ca_cert`.
 
 Perubahan yang butuh restart dan tidak diterapkan saat reload: `listen_addr` pada L4, L7, dan metrics, blok `tls`, `max_connections`, `max_body_bytes`, `graceful_shutdown_timeout_sec`, `header_read_timeout_sec`, serta menambah atau menghapus `[config.l4]` atau `[config.l7]`.

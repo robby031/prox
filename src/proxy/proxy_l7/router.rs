@@ -70,9 +70,11 @@ impl L7Router {
                     .circuit_breaker
                     .or_else(|| circuit_breaker_cfg.clone())
                     .map(|config| config.settings());
-                let lb = Arc::new(RoundRobin::new_with_circuit(
+                let lb = Arc::new(RoundRobin::new_with_options(
                     name,
                     r.backends,
+                    r.backup_backends,
+                    &r.backend_weights,
                     r.timeout_ms,
                     r.balance,
                     circuit_breaker,
@@ -219,8 +221,9 @@ impl Drop for L7Router {
 }
 
 pub fn prefix_matches(path: &str, prefix: &str) -> bool {
-    path.strip_prefix(prefix)
-        .is_some_and(|sisa| sisa.is_empty() || sisa.starts_with('/') || prefix.ends_with('/'))
+    path.strip_prefix(prefix).is_some_and(|remains| {
+        remains.is_empty() || remains.starts_with('/') || prefix.ends_with('/')
+    })
 }
 
 #[cfg(test)]
@@ -249,6 +252,8 @@ mod tests {
             strip_prefix: false,
             host: host.map(str::to_string),
             backends: vec!["127.0.0.1:1".into()],
+            backup_backends: Vec::new(),
+            backend_weights: HashMap::new(),
             balance: crate::lb::Balance::RoundRobin,
             timeout_ms: 100,
             max_attempt: 1,
@@ -316,6 +321,8 @@ mod tests {
             strip_prefix: true,
             host: None,
             backends: vec!["127.0.0.1:1".into()],
+            backup_backends: Vec::new(),
+            backend_weights: HashMap::new(),
             balance: crate::lb::Balance::RoundRobin,
             timeout_ms: 100,
             max_attempt: 1,
@@ -361,6 +368,8 @@ mod tests {
             strip_prefix: false,
             host: host.map(str::to_string),
             backends: vec!["127.0.0.1:1".into()],
+            backup_backends: Vec::new(),
+            backend_weights: HashMap::new(),
             balance: crate::lb::Balance::RoundRobin,
             timeout_ms: 100,
             max_attempt: 1,
@@ -434,6 +443,8 @@ mod tests {
             strip_prefix: false,
             host: None,
             backends: vec!["127.0.0.1:2".into()],
+            backup_backends: Vec::new(),
+            backend_weights: HashMap::new(),
             balance: crate::lb::Balance::RoundRobin,
             timeout_ms: 100,
             max_attempt: 1,

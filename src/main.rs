@@ -23,11 +23,14 @@ async fn main() -> Result<()> {
     let secret = std::env::var("PROX_SECRET").ok().filter(|s| !s.is_empty());
 
     let l4_pool = cfg.l4.as_ref().map(|l4| {
-        Arc::new(ArcSwap::from_pointee(RoundRobin::new(
+        Arc::new(ArcSwap::from_pointee(RoundRobin::new_with_options(
             "l4",
             l4.backends.clone(),
+            l4.backup_backends.clone(),
+            &l4.backend_weights,
             l4.timeout_ms,
             l4.balance,
+            None,
         )))
     });
 
@@ -143,11 +146,14 @@ async fn main() -> Result<()> {
             };
 
             if let (Some(pool), Some(l4)) = (&reload_l4, &updated.l4) {
-                let next = Arc::new(RoundRobin::new(
+                let next = Arc::new(RoundRobin::new_with_options(
                     "l4",
                     l4.backends.clone(),
+                    l4.backup_backends.clone(),
+                    &l4.backend_weights,
                     l4.timeout_ms,
                     l4.balance,
+                    None,
                 ));
                 let next_health = health::spawn(Arc::clone(&next), l4.interval_health);
                 pool.store(next);
@@ -210,9 +216,11 @@ async fn main() -> Result<()> {
 }
 
 fn build_router(l7: &config::l7::L7Config, secret: Option<String>) -> Result<Arc<L7Router>> {
-    let fallback = Arc::new(RoundRobin::new_with_circuit(
+    let fallback = Arc::new(RoundRobin::new_with_options(
         "l7",
         l7.backends.clone(),
+        l7.backup_backends.clone(),
+        &l7.backend_weights,
         l7.timeout_ms,
         l7.balance,
         l7.circuit_breaker.as_ref().map(|config| config.settings()),
@@ -246,6 +254,7 @@ mod tests {
         .unwrap();
         config.validate().unwrap();
         let router = build_router(&config, None).unwrap();
+        router.stop_tasks();
 
         let fallback = router.select_pool("/other", &HeaderMap::new()).0;
         let (_, guard) = fallback.reserve_available().unwrap();
@@ -256,7 +265,25 @@ mod tests {
         let (_, guard) = route.reserve_available().unwrap();
         guard.record_failure();
         assert!(route.reserve_available().is_none());
+    }
 
+    #[tokio::test]
+    async fn backup_config_applies_to_fallback_and_route() {
+        let config: config::l7::L7Config = toml::from_str(
+            "listen_addr = '127.0.0.1:8080'\nbackends = ['127.0.0.1:1']\nbackup_backends = ['127.0.0.1:2']\nbackend_weights = { '127.0.0.1:1' = 3 }\n[[routes]]\nprefix = '/api'\nbackends = ['127.0.0.1:3']\nbackup_backends = ['127.0.0.1:4']\nbackend_weights = { '127.0.0.1:3' = 2 }",
+        ).unwrap();
+        config.validate().unwrap();
+        let router = build_router(&config, None).unwrap();
         router.stop_tasks();
+
+        let fallback = router.select_pool("/other", &HeaderMap::new()).0;
+        assert_eq!(fallback.reserve_available().unwrap().0, "127.0.0.1:1");
+        fallback.mark_down("127.0.0.1:1");
+        assert_eq!(fallback.reserve_available().unwrap().0, "127.0.0.1:2");
+
+        let route = router.select_pool("/api", &HeaderMap::new()).0;
+        assert_eq!(route.reserve_available().unwrap().0, "127.0.0.1:3");
+        route.mark_down("127.0.0.1:3");
+        assert_eq!(route.reserve_available().unwrap().0, "127.0.0.1:4");
     }
 }

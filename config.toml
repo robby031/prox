@@ -3,6 +3,8 @@ listen_addr = "0.0.0.0:9000"
 # Loadbalancer: least_conn/round_robin
 balance = "round_robin"
 backends = ["127.0.0.1:3001", "127.0.0.1:3002"]
+# backup_backends = ["127.0.0.1:3003"]
+# backend_weights = { "127.0.0.1:3001" = 3, "127.0.0.1:3002" = 1 }
 timeout_ms = 2000
 # Opsional; interval_health default 5 sec
 # interval_health = 5                            
@@ -13,6 +15,8 @@ timeout_ms = 2000
 listen_addr = "0.0.0.0:8080"
 balance = "least_conn"
 backends = ["127.0.0.1:3001", "127.0.0.1:3002"]
+# backup_backends = ["127.0.0.1:3003"]
+# backend_weights = { "127.0.0.1:3001" = 3, "127.0.0.1:3002" = 1 }
 timeout_ms = 10000
 # Gunakan "https://backend.example.com:443" untuk backend HTTPS.
 # Jika memakai CA internal, tambahkan file CA PEM:
@@ -68,6 +72,8 @@ strip_prefix = false
 # opsional; tanpa host cocok untuk semua domain
 # host = "api.localhost"                        
 backends = ["127.0.0.1:4001"]
+# backup_backends = ["127.0.0.1:4002"]
+# backend_weights = { "127.0.0.1:4001" = 3 }
 timeout_ms = 2000
 # Opsional; health_path khusus route, jika kosong memakai [config.l7].health_path
 # health_path = "/ready"

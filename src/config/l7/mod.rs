@@ -13,6 +13,7 @@ use crate::config::l7::headers::HeadersConfig;
 use crate::config::l7::rate_limit::RateLimitConfig;
 use crate::config::l7::route::RouteConfig;
 use crate::config::l7::tls::TlsConfig;
+use crate::config::validate_backend_weights;
 use crate::lb::Balance;
 use anyhow::{Context, Result, ensure};
 use hyper::Uri;
@@ -23,6 +24,10 @@ use std::collections::HashMap;
 pub struct L7Config {
     pub listen_addr: String,
     pub backends: Vec<String>,
+    #[serde(default)]
+    pub backup_backends: Vec<String>,
+    #[serde(default)]
+    pub backend_weights: HashMap<String, u32>,
     #[serde(default)]
     pub balance: Balance,
     #[serde(default = "default_timeout_ms")]
@@ -57,6 +62,7 @@ impl L7Config {
             !self.backends.is_empty(),
             "config.l7.backends cannot be empty"
         );
+        validate_backend_weights(&self.backends, &self.backup_backends, &self.backend_weights)?;
         ensure!(self.timeout_ms > 0, "config.l7.timeout_ms must be > 0");
         ensure!(
             self.interval_health > 0,
@@ -76,7 +82,7 @@ impl L7Config {
             self.graceful_shutdown_timeout_sec > 0,
             "config.l7.graceful_shutdown_timeout_sec must be > 0"
         );
-        for backend in &self.backends {
+        for backend in self.backends.iter().chain(&self.backup_backends) {
             validate_backend(backend)?;
         }
         if let Some(rate_limit) = &self.rate_limit {
@@ -174,6 +180,26 @@ mod tests {
         }
         for path in ["health", "http://localhost/health", ""] {
             assert!(validate_health_path(path).is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    fn validates_backup_and_weight_config() {
+        let config: L7Config = toml::from_str(
+            "listen_addr = '127.0.0.1:8080'\nbackends = ['127.0.0.1:3000']\nbackup_backends = ['https://backup.local:443']\n[backend_weights]\n'127.0.0.1:3000' = 3",
+        ).unwrap();
+        config.validate().unwrap();
+        assert_eq!(config.backend_weights["127.0.0.1:3000"], 3);
+
+        for config in [
+            "backends = ['a:1']\nbackup_backends = ['a:1']",
+            "backends = ['a:1']\n[backend_weights]\n'a:1' = 0",
+            "backends = ['a:1']\n[backend_weights]\n'other:2' = 2",
+            "backends = ['a:1']\nbackup_backends = ['ftp://other:2']",
+        ] {
+            let config: L7Config =
+                toml::from_str(&format!("listen_addr = '127.0.0.1:8080'\n{config}")).unwrap();
+            assert!(config.validate().is_err());
         }
     }
 }

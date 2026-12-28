@@ -1,5 +1,6 @@
 use super::RoundRobin;
 use crate::lb::Balance;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -34,6 +35,57 @@ fn pick_skip_down() {
     assert_eq!(pick(&lb), "b:2");
 }
 
+#[tokio::test]
+async fn weighted_primary_uses_backup_only_when_needed() {
+    let lb = Arc::new(RoundRobin::new_with_options(
+        "test",
+        vec!["a:1".into(), "b:2".into()],
+        vec!["backup:3".into()],
+        &HashMap::from([("a:1".into(), 3)]),
+        100,
+        Balance::RoundRobin,
+        None,
+    ));
+    let picks: Vec<_> = (0..8).map(|_| pick(&lb)).collect();
+    assert_eq!(
+        picks,
+        ["a:1", "a:1", "a:1", "b:2", "a:1", "a:1", "a:1", "b:2"]
+    );
+
+    lb.mark_down("a:1");
+    assert_eq!(pick(&lb), "b:2");
+    lb.mark_down("b:2");
+    assert_eq!(pick(&lb), "backup:3");
+    lb.check_with(|addr| std::future::ready(addr == "a:1" || addr == "backup:3"))
+        .await;
+    assert_eq!(pick(&lb), "a:1");
+}
+
+#[test]
+fn backup_serves_while_primary_circuit_is_open() {
+    let lb = Arc::new(RoundRobin::new_with_options(
+        "test",
+        vec!["a:1".into()],
+        vec!["backup:2".into()],
+        &HashMap::new(),
+        100,
+        Balance::RoundRobin,
+        Some((1, Duration::from_millis(20))),
+    ));
+    let (addr, guard) = lb.reserve_available().unwrap();
+    assert_eq!(addr, "a:1");
+    guard.record_failure();
+    assert_eq!(pick(&lb), "backup:2");
+
+    std::thread::sleep(Duration::from_millis(30));
+    let (addr, probe) = lb.reserve_available().unwrap();
+    assert_eq!(addr, "a:1");
+    assert!(probe.is_probe());
+    assert_eq!(pick(&lb), "backup:2");
+    probe.record_success();
+    assert_eq!(pick(&lb), "a:1");
+}
+
 #[test]
 fn least_connections_uses_active_counts_and_rotates_ties() {
     let lb = Arc::new(RoundRobin::new(
@@ -55,6 +107,22 @@ fn least_connections_uses_active_counts_and_rotates_ties() {
     assert_eq!(lb.reserve_available().unwrap().0, "a:1");
     drop(second_guard);
     assert_eq!(lb.active[1].load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn least_connections_scales_active_count_by_weight() {
+    let lb = Arc::new(RoundRobin::new_with_options(
+        "test",
+        vec!["a:1".into(), "b:2".into()],
+        Vec::new(),
+        &HashMap::from([("a:1".into(), 3)]),
+        100,
+        Balance::LeastConn,
+        None,
+    ));
+    lb.active[0].store(2, Ordering::Relaxed);
+    lb.active[1].store(1, Ordering::Relaxed);
+    assert_eq!(lb.reserve_available().unwrap().0, "a:1");
 }
 
 #[tokio::test]
@@ -100,6 +168,27 @@ async fn tcp_health_check_accepts_an_open_socket() {
         lb.reserve_available().unwrap().0,
         open.local_addr().unwrap().to_string()
     );
+}
+
+#[tokio::test]
+async fn tcp_connect_uses_backup_after_primary_fails() {
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let primary = closed.local_addr().unwrap().to_string();
+    drop(closed);
+    let backup = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backup_addr = backup.local_addr().unwrap().to_string();
+    let lb = Arc::new(RoundRobin::new_with_options(
+        "test",
+        vec![primary],
+        vec![backup_addr.clone()],
+        &HashMap::new(),
+        100,
+        Balance::RoundRobin,
+        None,
+    ));
+
+    let (addr, _, _) = lb.connect_next().await.unwrap();
+    assert_eq!(addr, backup_addr);
 }
 
 #[tokio::test]
