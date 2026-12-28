@@ -38,6 +38,7 @@ pub struct RouteConfig {
     pub max_attempt: usize,
     #[serde(default)]
     pub headers: HashMap<String, String>,
+    pub rate_limit: Option<RateLimitConfig>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -69,25 +70,39 @@ impl L7Config {
         ensure!(self.timeout_ms > 0, "config.l7.timeout_ms must be > 0");
         ensure!(self.max_attempt > 0, "config.l7.max_attempt must be > 0");
         if let Some(rate_limit) = &self.rate_limit {
-            ensure!(
-                rate_limit.requests_per_second > 0,
-                "config.l7.rate_limit.requests_per_second must be > 0"
-            );
-            ensure!(
-                rate_limit.requests_per_second <= 1_000_000_000,
-                "config.l7.rate_limit.requests_per_second must be <= 1000000000"
-            );
-            ensure!(
-                rate_limit.burst > 0,
-                "config.l7.rate_limit.burst must be > 0"
-            );
+            rate_limit.validate("config.l7.rate_limit")?;
         }
         for route in &self.routes {
-            let p = &route.prefix;
-            ensure!(p.starts_with('/'), "route prefix must start with '/': {p}");
-            ensure!(!route.backends.is_empty(), "route {p}: backends empty");
-            ensure!(route.timeout_ms > 0, "route {p}: timeout_ms must be > 0");
-            ensure!(route.max_attempt > 0, "route {p}: max_attempt must be > 0");
+            route.validate()?;
+        }
+        Ok(())
+    }
+}
+
+impl RateLimitConfig {
+    pub fn validate(&self, name: &str) -> Result<()> {
+        ensure!(
+            self.requests_per_second > 0,
+            "{name}.requests_per_second must be > 0"
+        );
+        ensure!(
+            self.requests_per_second <= 1_000_000_000,
+            "{name}.requests_per_second must be <= 1000000000"
+        );
+        ensure!(self.burst > 0, "{name}.burst must be > 0");
+        Ok(())
+    }
+}
+
+impl RouteConfig {
+    pub fn validate(&self) -> Result<()> {
+        let p = &self.prefix;
+        ensure!(p.starts_with('/'), "route prefix must start with '/': {p}");
+        ensure!(!self.backends.is_empty(), "route {p}: backends empty");
+        ensure!(self.timeout_ms > 0, "route {p}: timeout_ms must be > 0");
+        ensure!(self.max_attempt > 0, "route {p}: max_attempt must be > 0");
+        if let Some(rate_limit) = &self.rate_limit {
+            rate_limit.validate(&format!("route {p} rate_limit"))?;
         }
         Ok(())
     }
@@ -124,5 +139,24 @@ mod tests {
         .unwrap();
         assert_eq!(config.balance, Balance::RoundRobin);
         assert_eq!(config.routes[0].balance, Balance::LeastConn);
+    }
+
+    #[test]
+    fn route_rate_limit_is_optional_and_validated() {
+        let config: L7Config = toml::from_str(
+            "listen_addr = '127.0.0.1:8080'\nbackends = ['127.0.0.1:3000']\n[rate_limit]\nrequests_per_second = 10\nburst = 20\n[[routes]]\nprefix = '/api'\nbackends = ['127.0.0.1:4000']\nrate_limit = { requests_per_second = 5, burst = 10 }\n[[routes]]\nprefix = '/other'\nbackends = ['127.0.0.1:5000']",
+        )
+        .unwrap();
+        assert_eq!(config.routes[0].rate_limit.as_ref().unwrap().burst, 10);
+        assert!(config.routes[1].rate_limit.is_none());
+        config.validate().unwrap();
+
+        for (rate, burst) in [(0, 1), (1_000_000_001, 1), (1, 0)] {
+            let config: L7Config = toml::from_str(&format!(
+                "listen_addr = '127.0.0.1:8080'\nbackends = ['127.0.0.1:3000']\n[[routes]]\nprefix = '/api'\nbackends = ['127.0.0.1:4000']\nrate_limit = {{ requests_per_second = {rate}, burst = {burst} }}"
+            ))
+            .unwrap();
+            assert!(config.validate().is_err());
+        }
     }
 }

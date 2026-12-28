@@ -36,7 +36,7 @@ pub async fn access_log(
         .name()
         .to_string();
 
-    let res = match router.check_rate_limit(client_ip) {
+    let res = match router.check_rate_limit(&path, req.headers(), client_ip) {
         Ok(()) => handle_request(router, req, client_ip, proto).await?,
         Err(seconds) => {
             let mut response = text_response(StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded");

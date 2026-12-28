@@ -15,7 +15,6 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::JoinHandle;
 
-#[derive(Clone)]
 struct RoutePool {
     prefix: String,
     strip_prefix: bool,
@@ -24,6 +23,7 @@ struct RoutePool {
     timeout: Duration,
     max_attempt: usize,
     headers: HeaderMap,
+    rate_limit: Option<RateLimit>,
 }
 
 pub struct L7Router {
@@ -64,6 +64,10 @@ impl L7Router {
 
                 Ok(RoutePool {
                     headers,
+                    rate_limit: r
+                        .rate_limit
+                        .or_else(|| rate_limit_cfg.clone())
+                        .map(RateLimit::new),
                     lb,
                     prefix: r.prefix,
                     strip_prefix: r.strip_prefix,
@@ -112,11 +116,22 @@ impl L7Router {
         if let Some(rate_limit) = &self.rate_limit {
             rate_limit.stop();
         }
+        for route in &self.routes {
+            if let Some(rate_limit) = &route.rate_limit {
+                rate_limit.stop();
+            }
+        }
     }
 
-    pub fn check_rate_limit(&self, ip: IpAddr) -> std::result::Result<(), u64> {
-        self.rate_limit
-            .as_ref()
+    pub fn check_rate_limit(
+        &self,
+        path: &str,
+        headers: &HeaderMap,
+        ip: IpAddr,
+    ) -> std::result::Result<(), u64> {
+        self.find_route(path, headers)
+            .and_then(|route| route.rate_limit.as_ref())
+            .or_else(|| self.rate_limit.as_ref())
             .map_or(Ok(()), |limit| limit.check(ip))
     }
 
@@ -125,25 +140,14 @@ impl L7Router {
         path: &str,
         headers: &HeaderMap,
     ) -> (&Arc<RoundRobin>, Duration, usize, &HeaderMap, Option<&str>) {
-        let host = headers
-            .get(HOST)
-            .and_then(|value| value.to_str().ok())
-            .map(host_name);
-        for route in &self.routes {
-            if route
-                .host
-                .as_deref()
-                .is_none_or(|expected| host.is_some_and(|host| host.eq_ignore_ascii_case(expected)))
-                && prefix_matches(path, &route.prefix)
-            {
-                return (
-                    &route.lb,
-                    route.timeout,
-                    route.max_attempt,
-                    &route.headers,
-                    route.strip_prefix.then_some(route.prefix.as_str()),
-                );
-            }
+        if let Some(route) = self.find_route(path, headers) {
+            return (
+                &route.lb,
+                route.timeout,
+                route.max_attempt,
+                &route.headers,
+                route.strip_prefix.then_some(route.prefix.as_str()),
+            );
         }
         (
             &self.fallback,
@@ -152,6 +156,20 @@ impl L7Router {
             &self.fallback_headers,
             None,
         )
+    }
+
+    fn find_route(&self, path: &str, headers: &HeaderMap) -> Option<&RoutePool> {
+        let host = headers
+            .get(HOST)
+            .and_then(|value| value.to_str().ok())
+            .map(host_name);
+        self.routes.iter().find(|route| {
+            route
+                .host
+                .as_deref()
+                .is_none_or(|expected| host.is_some_and(|host| host.eq_ignore_ascii_case(expected)))
+                && prefix_matches(path, &route.prefix)
+        })
     }
 }
 
@@ -205,6 +223,7 @@ mod tests {
             timeout_ms: 100,
             max_attempt: 1,
             headers: HashMap::new(),
+            rate_limit: None,
         };
         let routes = vec![
             route(None, "/"),
@@ -254,6 +273,7 @@ mod tests {
             timeout_ms: 100,
             max_attempt: 1,
             headers: HashMap::new(),
+            rate_limit: None,
         };
         let fallback = Arc::new(RoundRobin::new(
             "l7",
@@ -269,6 +289,64 @@ mod tests {
             Some("/api")
         );
         assert_eq!(router.select_pool("/other", &HeaderMap::new()).4, None);
+    }
+
+    #[tokio::test]
+    async fn route_rate_limit_overrides_independent_fallback() {
+        let route = |prefix: &str, host: Option<&str>, rate_limit| RouteConfig {
+            prefix: prefix.into(),
+            strip_prefix: false,
+            host: host.map(str::to_string),
+            backends: vec!["127.0.0.1:1".into()],
+            balance: crate::lb::Balance::RoundRobin,
+            timeout_ms: 100,
+            max_attempt: 1,
+            headers: HashMap::new(),
+            rate_limit,
+        };
+        let routes = vec![
+            route("/api", None, None),
+            route(
+                "/api",
+                Some("limited.localhost"),
+                Some(RateLimitConfig {
+                    requests_per_second: 1,
+                    burst: 2,
+                }),
+            ),
+        ];
+        let fallback = Arc::new(RoundRobin::new(
+            "l7",
+            vec!["127.0.0.1:1".into()],
+            100,
+            crate::lb::Balance::RoundRobin,
+        ));
+        let router = L7Router::new(
+            routes,
+            fallback,
+            100,
+            1,
+            HashMap::new(),
+            Some(RateLimitConfig {
+                requests_per_second: 1,
+                burst: 1,
+            }),
+            None,
+        )
+        .unwrap();
+        let ip = "127.0.0.1".parse().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(HOST, "limited.localhost".parse().unwrap());
+
+        assert_eq!(router.check_rate_limit("/api/users", &headers, ip), Ok(()));
+        assert_eq!(router.check_rate_limit("/api/users", &headers, ip), Ok(()));
+        assert_eq!(router.check_rate_limit("/api/users", &headers, ip), Err(1));
+
+        headers.insert(HOST, "other.localhost".parse().unwrap());
+        assert_eq!(router.check_rate_limit("/api/users", &headers, ip), Ok(()));
+        assert_eq!(router.check_rate_limit("/api/users", &headers, ip), Err(1));
+        assert_eq!(router.check_rate_limit("/unmatched", &headers, ip), Ok(()));
+        assert_eq!(router.check_rate_limit("/unmatched", &headers, ip), Err(1));
     }
 
     #[tokio::test]
@@ -288,6 +366,7 @@ mod tests {
             timeout_ms: 100,
             max_attempt: 1,
             headers: HashMap::new(),
+            rate_limit: None,
         };
         let router =
             L7Router::new(vec![route], fallback, 100, 1, HashMap::new(), None, None).unwrap();
