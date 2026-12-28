@@ -31,7 +31,7 @@ Proxy HTTP level 7 dengan routing, retry, rate limit, dan TLS opsional.
 | `routes`                        | kosong        | Daftar route dari `[[config.l7.routes]]`.                                                                                                |
 | `headers`                       | kosong        | Header tambahan untuk request ke backend fallback.                                                                                       |
 | `rate_limit`                    | tidak aktif   | Rate limit global per IP klien.                                                                                                          |
-| `circuit_breaker`               | tidak aktif   | Circuit breaker per backend di pool fallback. Diatur lewat `[config.l7.circuit_breaker]`.                                               |
+| `circuit_breaker`               | tidak aktif   | Circuit breaker per backend di pool fallback. Diatur lewat `[config.l7.circuit_breaker]`.                                                |
 | `tls`                           | tidak aktif   | Mengaktifkan HTTPS pada listener. Tanpa ini listener melayani HTTP biasa.                                                                |
 | `backend_ca_cert`               | tidak ada     | Path file CA PEM tambahan untuk memverifikasi sertifikat backend HTTPS.                                                                  |
 | `max_connections`               | `1024`        | Jumlah maksimal koneksi aktif yang ditangani bersamaan. Koneksi baru menunggu sampai ada slot kosong.                                    |
@@ -52,19 +52,19 @@ Koneksi WebSocket yang berhasil upgrade tetap memakai satu slot `max_connections
 
 Route memilih pool backend berdasarkan `host` dan `prefix`. Route dengan `host` selalu diperiksa lebih dulu, lalu diurutkan dari `prefix` terpanjang. Route tanpa `host` cocok untuk semua domain.
 
-| Field          | Default         | Perilaku                                                                                                                                                                                      |
-| -------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `prefix`       | wajib           | Awalan path yang harus dimulai dengan `/`. Cocok pada batas segmen, jadi `/api` cocok untuk `/api` dan `/api/users`, bukan `/apixyz`.                                                         |
-| `host`         | tidak ada       | Host yang harus cocok, tanpa peduli huruf besar kecil dan tanpa port. Jika kosong atau tidak diisi, route berlaku untuk semua host.                                                           |
-| `backends`     | wajib           | Daftar `host:port`, `http://host:port`, atau `https://host:port` untuk pool route ini. Tanpa skema memakai HTTP. Tidak boleh kosong.                                                          |
-| `balance`      | `round_robin`   | Strategi pool route: `round_robin` atau `least_conn`.                                                                                                                                         |
-| `timeout_ms`   | `2000`          | Batas waktu satu percobaan request dan health check ke backend route. Harus lebih dari 0.                                                                                                     |
-| `health_path`  | mewarisi L7     | Path GET health check khusus route. Jika tidak diisi, memakai `health_path` dari `[config.l7]`.                                                                                               |
-| `max_attempt`  | `2`             | Jumlah maksimal percobaan ke backend route. Harus lebih dari 0. Retry hanya berlaku untuk `GET`, `HEAD`, `OPTIONS` tanpa body.                                                                |
-| `strip_prefix` | `false`         | Jika `true`, `prefix` dibuang dari path sebelum diteruskan ke backend. `/api/users` menjadi `/users`, `/api` menjadi `/`, query tetap ikut. Header `x-forwarded-prefix` diisi nilai `prefix`. |
-| `headers`      | kosong          | Header tambahan untuk request ke backend route. Nilai dengan nama yang sama menimpa header dari klien.                                                                                        |
-| `rate_limit`   | mewarisi global | Rate limit khusus route. Jika tidak diisi, route memakai nilai `[config.l7.rate_limit]` dengan penghitung sendiri.                                                                            |
-| `circuit_breaker` | mewarisi L7 | Circuit breaker khusus pool route. Jika tidak diisi, memakai nilai `[config.l7.circuit_breaker]`.                                                                                               |
+| Field             | Default         | Perilaku                                                                                                                                                                                      |
+| ----------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prefix`          | wajib           | Awalan path yang harus dimulai dengan `/`. Cocok pada batas segmen, jadi `/api` cocok untuk `/api` dan `/api/users`, bukan `/apixyz`.                                                         |
+| `host`            | tidak ada       | Host yang harus cocok, tanpa peduli huruf besar kecil dan tanpa port. Jika kosong atau tidak diisi, route berlaku untuk semua host.                                                           |
+| `backends`        | wajib           | Daftar `host:port`, `http://host:port`, atau `https://host:port` untuk pool route ini. Tanpa skema memakai HTTP. Tidak boleh kosong.                                                          |
+| `balance`         | `round_robin`   | Strategi pool route: `round_robin` atau `least_conn`.                                                                                                                                         |
+| `timeout_ms`      | `2000`          | Batas waktu satu percobaan request dan health check ke backend route. Harus lebih dari 0.                                                                                                     |
+| `health_path`     | mewarisi L7     | Path GET health check khusus route. Jika tidak diisi, memakai `health_path` dari `[config.l7]`.                                                                                               |
+| `max_attempt`     | `2`             | Jumlah maksimal percobaan ke backend route. Harus lebih dari 0. Retry hanya berlaku untuk `GET`, `HEAD`, `OPTIONS` tanpa body.                                                                |
+| `strip_prefix`    | `false`         | Jika `true`, `prefix` dibuang dari path sebelum diteruskan ke backend. `/api/users` menjadi `/users`, `/api` menjadi `/`, query tetap ikut. Header `x-forwarded-prefix` diisi nilai `prefix`. |
+| `headers`         | kosong          | Header tambahan untuk request ke backend route. Nilai dengan nama yang sama menimpa header dari klien.                                                                                        |
+| `rate_limit`      | mewarisi global | Rate limit khusus route. Jika tidak diisi, route memakai nilai `[config.l7.rate_limit]` dengan penghitung sendiri.                                                                            |
+| `circuit_breaker` | mewarisi L7     | Circuit breaker khusus pool route. Jika tidak diisi, memakai nilai `[config.l7.circuit_breaker]`.                                                                                             |
 
 Jika tidak ada route yang cocok, request diteruskan ke pool `[config.l7]` tanpa mengubah path.
 
@@ -109,12 +109,12 @@ Nilai yang sama bisa ditulis langsung di route sebagai `rate_limit = { requests_
 
 ## `[config.l7.circuit_breaker]`
 
-| Field | Default | Perilaku |
-| ----- | ------- | -------- |
-| `failure_threshold` | wajib | Jumlah kegagalan request berturut-turut sebelum backend masuk cooldown. Harus lebih dari 0. |
-| `cooldown_sec` | wajib | Lama cooldown dalam detik. Harus lebih dari 0. |
+| Field               | Default | Perilaku                                                                                    |
+| ------------------- | ------- | ------------------------------------------------------------------------------------------- |
+| `failure_threshold` | wajib   | Jumlah kegagalan request berturut-turut sebelum backend masuk cooldown. Harus lebih dari 0. |
+| `cooldown_sec`      | wajib   | Lama cooldown dalam detik. Harus lebih dari 0.                                              |
 
-Circuit breaker dihitung per backend dari request yang diteruskan. Error koneksi, timeout, respons HTTP `5xx`, dan error saat membaca body respons menambah `consecutive_failures`. Respons selain `5xx` meresetnya ke 0. Health check tidak mengubah penghitung ini. Selama cooldown, backend dilewati; jika semua backend dalam pool sedang cooldown, proxy mengembalikan `503`. Setelah cooldown, backend dapat dicoba lagi. Kegagalan berikutnya membuka cooldown baru sampai ada request yang sukses.
+Circuit breaker dihitung per backend dari request yang diteruskan. Error koneksi, timeout, respons HTTP `5xx`, dan error saat membaca body respons menambah `consecutive_failures`. Respons selain `5xx` meresetnya ke 0. Health check tidak mengubah penghitung ini. Selama cooldown, backend dilewati. Setelah cooldown, hanya satu request probe yang boleh masuk ke backend; request lain tetap melewatinya sampai respons probe selesai. Probe yang berhasil membuka kembali backend, sedangkan probe yang gagal atau dibatalkan memulai cooldown baru. Jika tidak ada backend yang tersedia dalam pool, proxy mengembalikan `503`.
 
 Fitur ini tidak aktif bila blok konfigurasi tidak diisi. Route dapat memakai nilai sendiri dengan `circuit_breaker = { failure_threshold = 3, cooldown_sec = 30 }`.
 

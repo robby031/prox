@@ -27,34 +27,56 @@ struct CircuitBreaker {
 
 struct BackendCircuitState {
     consecutive_failures: AtomicU32,
-    opened_at: Mutex<Option<Instant>>,
+    state: Mutex<CircuitState>,
+}
+
+struct CircuitState {
+    opened_at: Option<Instant>,
+    probe_in_flight: bool,
 }
 
 pub struct BackendGuard {
     lb: Arc<RoundRobin>,
     index: usize,
+    probe: bool,
+    completed: AtomicBool,
 }
 
 impl BackendGuard {
-    fn new(lb: &Arc<RoundRobin>, index: usize) -> Self {
+    fn new(lb: &Arc<RoundRobin>, index: usize, probe: bool) -> Self {
         lb.active[index].fetch_add(1, Ordering::Relaxed);
         Self {
             lb: Arc::clone(lb),
             index,
+            probe,
+            completed: AtomicBool::new(false),
         }
     }
 
+    pub fn is_probe(&self) -> bool {
+        self.probe
+    }
+
     pub fn record_success(&self) {
-        self.lb.record_success(self.index);
+        if self.probe && self.completed.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        self.lb.record_success(self.index, self.probe);
     }
 
     pub fn record_failure(&self) {
-        self.lb.record_failure(self.index);
+        if self.probe && self.completed.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        self.lb.record_failure(self.index, self.probe);
     }
 }
 
 impl Drop for BackendGuard {
     fn drop(&mut self) {
+        if self.probe && !self.completed.load(Ordering::Relaxed) {
+            self.lb.record_failure(self.index, true);
+        }
         self.lb.active[self.index].fetch_sub(1, Ordering::Relaxed);
     }
 }
@@ -92,7 +114,10 @@ impl RoundRobin {
                 .iter()
                 .map(|_| BackendCircuitState {
                     consecutive_failures: AtomicU32::new(0),
-                    opened_at: Mutex::new(None),
+                    state: Mutex::new(CircuitState {
+                        opened_at: None,
+                        probe_in_flight: false,
+                    }),
                 })
                 .collect(),
         });
@@ -148,50 +173,48 @@ impl RoundRobin {
     pub fn reserve_available(self: &Arc<Self>) -> Option<(&str, BackendGuard)> {
         let len = self.backends.len();
         let start = self.counter.fetch_add(1, Ordering::Relaxed) % len;
-        let index = self.pick_index(start)?;
-        Some((&self.backends[index], BackendGuard::new(self, index)))
-    }
-
-    fn pick_index(&self, start: usize) -> Option<usize> {
-        let len = self.backends.len();
         let available = |index| {
             self.circuit_breaker
                 .as_ref()
-                .is_none_or(|breaker| !breaker.is_open(index))
+                .is_none_or(|breaker| breaker.is_available(index))
         };
         let all_down = self
             .healthy
             .iter()
             .enumerate()
             .all(|(index, healthy)| !available(index) || !healthy.load(Ordering::Relaxed));
-        let mut selected = None;
-        let mut least = usize::MAX;
-        for offset in 0..len {
-            let index = (start + offset) % len;
-            if !available(index) {
-                continue;
-            }
-            if !all_down && !self.healthy[index].load(Ordering::Relaxed) {
-                continue;
-            }
-            if self.balance == Balance::RoundRobin {
-                return Some(index);
-            }
-            let active = self.active[index].load(Ordering::Relaxed);
-            if active < least {
-                selected = Some(index);
-                least = active;
-            }
+        let mut candidates: Vec<usize> = (0..len)
+            .map(|offset| (start + offset) % len)
+            .filter(|&index| {
+                available(index) && (all_down || self.healthy[index].load(Ordering::Relaxed))
+            })
+            .collect();
+        if self.balance == Balance::LeastConn {
+            candidates.sort_by_key(|&index| self.active[index].load(Ordering::Relaxed));
         }
-        selected
+        for index in candidates {
+            let probe = match &self.circuit_breaker {
+                Some(breaker) => match breaker.try_reserve(index) {
+                    Some(probe) => probe,
+                    None => continue,
+                },
+                None => false,
+            };
+            return Some((&self.backends[index], BackendGuard::new(self, index, probe)));
+        }
+        None
     }
 
-    fn record_success(&self, index: usize) {
+    fn record_success(&self, index: usize, probe: bool) {
         if let Some(breaker) = &self.circuit_breaker {
-            let state = &breaker.backends[index];
-            let mut opened_at = state.opened_at.lock().unwrap();
-            state.consecutive_failures.store(0, Ordering::Relaxed);
-            if opened_at.take().is_some() {
+            let backend = &breaker.backends[index];
+            let mut state = backend.state.lock().unwrap();
+            if state.opened_at.is_some() && !probe {
+                return;
+            }
+            backend.consecutive_failures.store(0, Ordering::Relaxed);
+            state.probe_in_flight = false;
+            if state.opened_at.take().is_some() {
                 tracing::info!(
                     "{} Backend {} circuit closed",
                     self.name.to_uppercase(),
@@ -201,19 +224,25 @@ impl RoundRobin {
         }
     }
 
-    fn record_failure(&self, index: usize) {
+    fn record_failure(&self, index: usize, probe: bool) {
         if let Some(breaker) = &self.circuit_breaker {
-            let state = &breaker.backends[index];
-            let mut opened_at = state.opened_at.lock().unwrap();
-            let failures = state
+            let backend = &breaker.backends[index];
+            let mut state = backend.state.lock().unwrap();
+            if state.opened_at.is_some() && !probe {
+                return;
+            }
+            let failures = backend
                 .consecutive_failures
                 .load(Ordering::Relaxed)
                 .saturating_add(1);
-            state
+            backend
                 .consecutive_failures
                 .store(failures, Ordering::Relaxed);
-            if failures >= breaker.failure_threshold {
-                if !opened_at.is_some_and(|opened_at| opened_at.elapsed() < breaker.cooldown) {
+            if failures >= breaker.failure_threshold || probe {
+                if !state
+                    .opened_at
+                    .is_some_and(|opened_at| opened_at.elapsed() < breaker.cooldown)
+                {
                     tracing::warn!(
                         "{} Backend {} circuit open for {:?}",
                         self.name.to_uppercase(),
@@ -221,7 +250,8 @@ impl RoundRobin {
                         breaker.cooldown
                     );
                 }
-                *opened_at = Some(Instant::now());
+                state.opened_at = Some(Instant::now());
+                state.probe_in_flight = false;
             }
         }
     }
@@ -251,7 +281,7 @@ impl RoundRobin {
 
         for idx in candidates {
             let addr = &self.backends[idx];
-            let guard = BackendGuard::new(self, idx);
+            let guard = BackendGuard::new(self, idx, false);
 
             match timeout(self.timeout, TcpStream::connect(addr)).await {
                 Ok(Ok(stream)) => {
@@ -273,12 +303,27 @@ impl RoundRobin {
 }
 
 impl CircuitBreaker {
-    fn is_open(&self, index: usize) -> bool {
-        self.backends[index]
-            .opened_at
-            .lock()
-            .unwrap()
-            .is_some_and(|opened_at| opened_at.elapsed() < self.cooldown)
+    fn is_available(&self, index: usize) -> bool {
+        let state = self.backends[index].state.lock().unwrap();
+        !state.probe_in_flight
+            && state
+                .opened_at
+                .is_none_or(|opened_at| opened_at.elapsed() >= self.cooldown)
+    }
+
+    fn try_reserve(&self, index: usize) -> Option<bool> {
+        let mut state = self.backends[index].state.lock().unwrap();
+        if state.probe_in_flight {
+            return None;
+        }
+        if let Some(opened_at) = state.opened_at {
+            if opened_at.elapsed() < self.cooldown {
+                return None;
+            }
+            state.probe_in_flight = true;
+            return Some(true);
+        }
+        Some(false)
     }
 }
 
@@ -435,5 +480,81 @@ mod tests {
         assert_eq!(first, "a:1");
         guard.record_failure();
         assert_eq!(lb.reserve_available().unwrap().0, "b:2");
+    }
+
+    #[test]
+    fn half_open_allows_only_one_in_flight_probe() {
+        let lb = Arc::new(RoundRobin::new_with_circuit(
+            "test",
+            vec!["a:1".into()],
+            100,
+            Balance::RoundRobin,
+            Some((1, Duration::from_millis(200))),
+        ));
+        let (_, guard) = lb.reserve_available().unwrap();
+        guard.record_failure();
+        std::thread::sleep(Duration::from_millis(250));
+
+        let start = Arc::new(std::sync::Barrier::new(17));
+        let end = Arc::new(std::sync::Barrier::new(17));
+        let winners = Arc::new(AtomicUsize::new(0));
+        let mut threads = Vec::new();
+        for _ in 0..16 {
+            let lb = Arc::clone(&lb);
+            let start = Arc::clone(&start);
+            let end = Arc::clone(&end);
+            let winners = Arc::clone(&winners);
+            threads.push(std::thread::spawn(move || {
+                start.wait();
+                let reserved = lb.reserve_available();
+                if reserved.is_some() {
+                    winners.fetch_add(1, Ordering::Relaxed);
+                }
+                end.wait();
+                drop(reserved);
+            }));
+        }
+        start.wait();
+        end.wait();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        assert_eq!(winners.load(Ordering::Relaxed), 1);
+        let state = lb.circuit_breaker.as_ref().unwrap().backends[0]
+            .state
+            .lock()
+            .unwrap();
+        assert!(state.opened_at.is_some());
+        assert!(!state.probe_in_flight);
+        drop(state);
+
+        std::thread::sleep(Duration::from_millis(250));
+        let (_, probe) = lb.reserve_available().unwrap();
+        assert!(probe.is_probe());
+        probe.record_success();
+        assert!(!lb.reserve_available().unwrap().1.is_probe());
+    }
+
+    #[test]
+    fn old_request_cannot_close_half_open_circuit() {
+        let lb = Arc::new(RoundRobin::new_with_circuit(
+            "test",
+            vec!["a:1".into()],
+            100,
+            Balance::RoundRobin,
+            Some((1, Duration::from_millis(20))),
+        ));
+        let (_, old) = lb.reserve_available().unwrap();
+        let (_, failed) = lb.reserve_available().unwrap();
+        failed.record_failure();
+        old.record_success();
+        assert!(lb.reserve_available().is_none());
+
+        std::thread::sleep(Duration::from_millis(30));
+        let (_, probe) = lb.reserve_available().unwrap();
+        assert!(probe.is_probe());
+        assert!(lb.reserve_available().is_none());
+        probe.record_failure();
+        assert!(lb.reserve_available().is_none());
     }
 }

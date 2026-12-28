@@ -223,7 +223,7 @@ async fn handle_request(
                 let server_error = res.status().is_server_error();
                 if server_error {
                     guard.record_failure();
-                } else {
+                } else if !guard.is_probe() || res.body().is_end_stream() {
                     guard.record_success();
                 }
                 strip_hop_by_hop(res.headers_mut());

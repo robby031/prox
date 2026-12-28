@@ -69,6 +69,13 @@ impl<B: Body> Body for GuardedBody<B> {
                 guard.record_failure();
             }
         }
+        if matches!(&frame, Poll::Ready(None)) {
+            if let Some(guard) = &this.guard {
+                if guard.is_probe() {
+                    guard.record_success();
+                }
+            }
+        }
         if matches!(&frame, Poll::Ready(None) | Poll::Ready(Some(Err(_)))) {
             this.guard.take();
         }
@@ -164,5 +171,28 @@ mod tests {
 
         assert!(body.frame().await.unwrap().is_err());
         assert!(lb.reserve_available().is_none());
+    }
+
+    #[tokio::test]
+    async fn half_open_probe_waits_for_response_body() {
+        let lb = Arc::new(RoundRobin::new_with_circuit(
+            "test",
+            vec!["a:1".into()],
+            100,
+            Balance::RoundRobin,
+            Some((1, std::time::Duration::from_millis(20))),
+        ));
+        let (_, guard) = lb.reserve_available().unwrap();
+        guard.record_failure();
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+
+        let (_, probe) = lb.reserve_available().unwrap();
+        assert!(probe.is_probe());
+        let mut body = GuardedBody::new(Full::new(Bytes::from_static(b"ok")), probe, true);
+        assert!(lb.reserve_available().is_none());
+        assert!(body.frame().await.is_some());
+        assert!(lb.reserve_available().is_none());
+        assert!(body.frame().await.is_none());
+        assert!(lb.reserve_available().is_some());
     }
 }
