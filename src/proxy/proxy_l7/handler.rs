@@ -7,7 +7,9 @@ use hyper_util::rt::TokioIo;
 use std::convert::Infallible;
 use std::sync::Arc;
 use tokio::io::copy_bidirectional;
+use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::timeout;
+use tokio_util::task::TaskTracker;
 
 use crate::proxy::proxy_l7::L7Router;
 use crate::proxy::proxy_l7::headers::{build_headers, strip_hop_by_hop};
@@ -26,6 +28,8 @@ pub async fn access_log(
     req: Request<Incoming>,
     client_ip: std::net::IpAddr,
     proto: &'static str,
+    permit: Arc<OwnedSemaphorePermit>,
+    tracker: TaskTracker,
 ) -> Result<Response<RespBody>, Infallible> {
     let start = std::time::Instant::now();
     let method = req.method().clone();
@@ -37,7 +41,7 @@ pub async fn access_log(
         .to_string();
 
     let res = match router.check_rate_limit(&path, req.headers(), client_ip) {
-        Ok(()) => handle_request(router, req, client_ip, proto).await?,
+        Ok(()) => handle_request(router, req, client_ip, proto, permit, tracker).await?,
         Err(seconds) => {
             let mut response = text_response(StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded");
             response
@@ -72,6 +76,8 @@ async fn handle_request(
     req: Request<Incoming>,
     client_ip: std::net::IpAddr,
     proto: &'static str,
+    permit: Arc<OwnedSemaphorePermit>,
+    tracker: TaskTracker,
 ) -> Result<Response<RespBody>, Infallible> {
     let mut req = req;
     let is_ws = req
@@ -134,7 +140,8 @@ async fn handle_request(
             Ok(Ok(mut res)) if is_ws && res.status() == StatusCode::SWITCHING_PROTOCOLS => {
                 let backend_upgrade = hyper::upgrade::on(&mut res);
                 if let Some(client_upgrade) = client_upgrade.take() {
-                    tokio::spawn(async move {
+                    tracker.spawn(async move {
+                        let _permit = permit;
                         let _guard = guard;
                         match tokio::try_join!(client_upgrade, backend_upgrade) {
                             Ok((client, backend)) => {

@@ -36,6 +36,8 @@ Proxy HTTP level 7 dengan routing, retry, rate limit, dan TLS opsional.
 
 Health check default berjalan setiap 5 detik untuk pool fallback dan setiap pool route. Backend yang gagal koneksi ditandai down dan dilewati. Backend yang timeout tidak ditandai down. Request yang gagal karena error koneksi atau timeout diulang ke backend lain jika metode idempotent, body kosong, dan `max_attempt` masih tersisa. Respons sukses dari backend diberi header `x-proxy: prox`.
 
+Koneksi WebSocket yang berhasil upgrade tetap memakai satu slot `max_connections` sampai tunnel ditutup. Saat shutdown, tunnel yang masih aktif ditunggu hingga 10 detik sebelum proses berhenti.
+
 ## `[[config.l7.routes]]`
 
 Route memilih pool backend berdasarkan `host` dan `prefix`. Route dengan `host` selalu diperiksa lebih dulu, lalu diurutkan dari `prefix` terpanjang. Route tanpa `host` cocok untuk semua domain.
