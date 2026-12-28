@@ -1,5 +1,6 @@
 mod handler;
 mod headers;
+mod health;
 mod rate_limit;
 mod response;
 mod router;
@@ -196,6 +197,7 @@ mod tests {
     use hyper::service::service_fn;
     use hyper_util::rt::TokioIo;
     use std::convert::Infallible;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
     use tokio_rustls::rustls;
@@ -261,6 +263,7 @@ mod tests {
                 None,
                 3600,
                 None,
+                "/",
             )
             .unwrap(),
         ));
@@ -350,6 +353,8 @@ mod tests {
 
         let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let backend_addr = backend.local_addr().unwrap();
+        let health_seen = Arc::new(AtomicBool::new(false));
+        let backend_health_seen = Arc::clone(&health_seen);
         let backend_task = tokio::spawn(async move {
             loop {
                 let (stream, _) = backend.accept().await.unwrap();
@@ -367,6 +372,12 @@ mod tests {
                         .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nsecure")
                         .await
                         .unwrap();
+                } else if request.starts_with("GET / HTTP/1.1") {
+                    stream
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                        .await
+                        .unwrap();
+                    backend_health_seen.store(true, Ordering::Relaxed);
                 } else {
                     assert!(request.starts_with("GET /ws HTTP/1.1"));
                     stream.write_all(b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n").await.unwrap();
@@ -409,9 +420,17 @@ mod tests {
                 None,
                 3600,
                 Some(ca_file.path().to_str().unwrap()),
+                "/",
             )
             .unwrap(),
         ));
+        timeout(Duration::from_secs(2), async {
+            while !health_seen.load(Ordering::Relaxed) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
         let shutdown = CancellationToken::new();
         let proxy_task = tokio::spawn({
             let shutdown = shutdown.clone();
@@ -452,10 +471,10 @@ mod tests {
 
         let mut websocket = TcpStream::connect(proxy_addr).await.unwrap();
         websocket.write_all(WS_REQUEST).await.unwrap();
+        let websocket_headers = read_headers(&mut websocket).await;
         assert!(
-            read_headers(&mut websocket)
-                .await
-                .starts_with("HTTP/1.1 101")
+            websocket_headers.starts_with("HTTP/1.1 101"),
+            "{websocket_headers}"
         );
         websocket.write_all(b"ping").await.unwrap();
         let mut echoed = [0; 4];
@@ -520,6 +539,7 @@ mod tests {
                 None,
                 3600,
                 None,
+                "/",
             )
             .unwrap(),
         ));

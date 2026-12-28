@@ -4,8 +4,8 @@ pub mod route;
 mod tls;
 
 use crate::config::default::{
-    default_graceful_shutdown_timeout_sec, default_interval_sec, default_max_attempt,
-    default_max_body_bytes, default_max_connections, default_timeout_ms,
+    default_graceful_shutdown_timeout_sec, default_health_path, default_interval_sec,
+    default_max_attempt, default_max_body_bytes, default_max_connections, default_timeout_ms,
 };
 use crate::config::l7::headers::HeadersConfig;
 use crate::config::l7::rate_limit::RateLimitConfig;
@@ -39,6 +39,8 @@ pub struct L7Config {
     pub max_body_bytes: usize,
     #[serde(default = "default_interval_sec")]
     pub interval_health: u64,
+    #[serde(default = "default_health_path")]
+    pub health_path: String,
     #[serde(default = "default_graceful_shutdown_timeout_sec")]
     pub graceful_shutdown_timeout_sec: u64,
 }
@@ -54,6 +56,7 @@ impl L7Config {
             self.interval_health > 0,
             "config.l7.interval_health must be > 0"
         );
+        validate_health_path(&self.health_path)?;
         ensure!(
             self.headers.header_read_timeout_sec > 0,
             "config.l7.headers.header_read_timeout_sec must be > 0"
@@ -105,9 +108,20 @@ pub fn validate_backend(backend: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn validate_health_path(path: &str) -> Result<()> {
+    let uri = path
+        .parse::<Uri>()
+        .with_context(|| format!("invalid health_path: {path}"))?;
+    ensure!(
+        path.starts_with('/') && uri.scheme().is_none() && uri.authority().is_none(),
+        "invalid health_path: {path}"
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{L7Config, validate_backend};
+    use super::{L7Config, validate_backend, validate_health_path};
 
     #[test]
     fn backend_accepts_http_and_https_origins() {
@@ -142,5 +156,15 @@ mod tests {
         )
         .unwrap();
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn health_path_must_be_a_local_path() {
+        for path in ["/", "/health", "/health?ready=1"] {
+            assert!(validate_health_path(path).is_ok(), "{path}");
+        }
+        for path in ["health", "http://localhost/health", ""] {
+            assert!(validate_health_path(path).is_err(), "{path}");
+        }
     }
 }

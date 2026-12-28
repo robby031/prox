@@ -34,6 +34,10 @@ pub fn default_interval_sec() -> u64 {
     5
 }
 
+pub fn default_health_path() -> String {
+    "/".to_string()
+}
+
 pub fn default_max_attempt() -> usize {
     2
 }

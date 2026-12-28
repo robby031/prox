@@ -1,7 +1,7 @@
 use crate::config::l7::rate_limit::RateLimitConfig;
 use crate::config::l7::route::RouteConfig;
-use crate::lb::health;
 use crate::lb::round_robin::RoundRobin;
+use crate::proxy::proxy_l7::health;
 use crate::proxy::proxy_l7::parse_headers;
 use crate::proxy::proxy_l7::rate_limit::RateLimit;
 use crate::proxy::proxy_l7::response::{HttpClient, build_client};
@@ -23,6 +23,7 @@ struct RoutePool {
     max_attempt: usize,
     headers: HeaderMap,
     rate_limit: Option<RateLimit>,
+    health_path: String,
 }
 
 pub struct L7Router {
@@ -48,6 +49,7 @@ impl L7Router {
         secret: Option<String>,
         interval_health: u64,
         backend_ca_cert: Option<&str>,
+        health_path: &str,
     ) -> Result<Self> {
         let mut routes = routes_cfg
             .into_iter()
@@ -69,6 +71,7 @@ impl L7Router {
                         .rate_limit
                         .or_else(|| rate_limit_cfg.clone())
                         .map(RateLimit::new),
+                    health_path: r.health_path.unwrap_or_else(|| health_path.to_string()),
                     lb,
                     prefix: r.prefix,
                     strip_prefix: r.strip_prefix,
@@ -90,12 +93,22 @@ impl L7Router {
         let fallback_headers = parse_headers(&fallback_headers)?;
         let client = build_client(backend_ca_cert)?;
         let rate_limit = rate_limit_cfg.map(RateLimit::new);
-        let mut health_tasks = vec![health::spawn(Arc::clone(&fallback), interval_health)];
-        health_tasks.extend(
-            routes
-                .iter()
-                .map(|route| health::spawn(Arc::clone(&route.lb), interval_health)),
-        );
+        let mut health_tasks = vec![health::spawn(
+            Arc::clone(&fallback),
+            client.clone(),
+            interval_health,
+            health_path.to_string(),
+            fallback_timeout,
+        )];
+        health_tasks.extend(routes.iter().map(|route| {
+            health::spawn(
+                Arc::clone(&route.lb),
+                client.clone(),
+                interval_health,
+                route.health_path.clone(),
+                route.timeout,
+            )
+        }));
 
         Ok(Self {
             routes,
@@ -225,6 +238,7 @@ mod tests {
             max_attempt: 1,
             headers: HashMap::new(),
             rate_limit: None,
+            health_path: None,
         };
         let routes = vec![
             route(None, "/"),
@@ -251,8 +265,10 @@ mod tests {
             None,
             5,
             None,
+            "/",
         )
         .unwrap();
+        assert!(router.routes.iter().all(|route| route.health_path == "/"));
         let mut headers = HeaderMap::new();
         headers.insert(HOST, "API.LOCALHOST:8080".parse().unwrap());
 
@@ -286,6 +302,7 @@ mod tests {
             max_attempt: 1,
             headers: HashMap::new(),
             rate_limit: None,
+            health_path: Some("/ready".into()),
         };
         let fallback = Arc::new(RoundRobin::new(
             "l7",
@@ -303,6 +320,7 @@ mod tests {
             None,
             5,
             None,
+            "/health",
         )
         .unwrap();
 
@@ -311,6 +329,7 @@ mod tests {
             Some("/api")
         );
         assert_eq!(router.select_pool("/other", &HeaderMap::new()).4, None);
+        assert_eq!(router.routes[0].health_path, "/ready");
     }
 
     #[tokio::test]
@@ -325,6 +344,7 @@ mod tests {
             max_attempt: 1,
             headers: HashMap::new(),
             rate_limit,
+            health_path: None,
         };
         let routes = vec![
             route("/api", None, None),
@@ -358,6 +378,7 @@ mod tests {
             None,
             5,
             None,
+            "/",
         )
         .unwrap();
         let ip = "127.0.0.1".parse().unwrap();
@@ -393,6 +414,7 @@ mod tests {
             max_attempt: 1,
             headers: HashMap::new(),
             rate_limit: None,
+            health_path: None,
         };
         let router = L7Router::new(
             vec![route],
@@ -404,6 +426,7 @@ mod tests {
             None,
             5,
             None,
+            "/",
         )
         .unwrap();
 

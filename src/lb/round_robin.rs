@@ -1,5 +1,6 @@
 use crate::lb::Balance;
 use anyhow::{Result, anyhow};
+use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -65,15 +66,30 @@ impl RoundRobin {
     }
 
     pub async fn check(&self) {
-        for (addr, healthy) in self.backends.iter().zip(&self.healthy) {
+        let timeout_duration = self.timeout;
+        self.check_with(|addr| {
             let connect_addr = addr
                 .strip_prefix("https://")
                 .or_else(|| addr.strip_prefix("http://"))
-                .unwrap_or(addr);
-            let up = matches!(
-                timeout(self.timeout, TcpStream::connect(connect_addr)).await,
-                Ok(Ok(_))
-            );
+                .unwrap_or(addr)
+                .to_string();
+            async move {
+                matches!(
+                    timeout(timeout_duration, TcpStream::connect(connect_addr)).await,
+                    Ok(Ok(_))
+                )
+            }
+        })
+        .await;
+    }
+
+    pub async fn check_with<F, Fut>(&self, mut probe: F)
+    where
+        F: FnMut(&str) -> Fut,
+        Fut: Future<Output = bool>,
+    {
+        for (addr, healthy) in self.backends.iter().zip(&self.healthy) {
+            let up = probe(addr).await;
             metrics::gauge!("prox_backend_up", "pool" => self.name.clone(), "backend" => addr.clone())
                 .set(if up { 1.0 } else { 0.0 });
             if healthy.swap(up, Ordering::Relaxed) != up {
@@ -238,5 +254,25 @@ mod tests {
                 .is_err()
         );
         assert_eq!(lb.active[0].load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn tcp_health_check_accepts_an_open_socket() {
+        let open = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed.local_addr().unwrap();
+        drop(closed);
+        let lb = Arc::new(RoundRobin::new(
+            "test",
+            vec![
+                closed_addr.to_string(),
+                open.local_addr().unwrap().to_string(),
+            ],
+            100,
+            Balance::RoundRobin,
+        ));
+
+        lb.check().await;
+        assert_eq!(lb.reserve().0, open.local_addr().unwrap().to_string());
     }
 }
