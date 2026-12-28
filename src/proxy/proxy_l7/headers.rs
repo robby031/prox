@@ -10,7 +10,6 @@ const X_FORWARDED_PREFIX: HeaderName = HeaderName::from_static("x-forwarded-pref
 const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
 const X_PROXY_TIMESTAMP: HeaderName = HeaderName::from_static("x-proxy-timestamp");
 const X_PROXY_SIGNATURE: HeaderName = HeaderName::from_static("x-proxy-signature");
-pub const X_PROXY: HeaderName = HeaderName::from_static("x-proxy");
 
 pub fn strip_hop_by_hop(headers: &mut HeaderMap) {
     let listed: Vec<HeaderName> = headers

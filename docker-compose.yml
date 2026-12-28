@@ -1,0 +1,48 @@
+services:
+  backend-1:
+    image: traefik/whoami
+    hostname: backend-1
+    networks:
+      - net-internal
+
+  backend-2:
+    image: traefik/whoami
+    hostname: backend-2
+    networks:
+      - net-internal
+
+  api-backend:
+    image: traefik/whoami
+    hostname: api-backend
+    networks:
+      - net-internal
+
+  proxy:
+    build: .
+    working_dir: /app
+    volumes:
+      - ./config.docker.toml:/app/config.toml:ro
+      - ./cert.pem:/app/cert.pem:ro
+      - ./key.pem:/app/key.pem:ro
+    ports:
+      - "9000:9000"
+      - "8080:8080"
+      - "9100:9100"
+    depends_on:
+      - backend-1
+      - backend-2
+      - api-backend
+    networks:
+      - net-public
+      - net-internal
+
+  client:
+    image: curlimages/curl
+    command: ["sleep", "infinity"]
+    networks:
+      - net-public
+
+networks:
+  net-public:
+  net-internal:
+    internal: true

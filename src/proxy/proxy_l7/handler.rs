@@ -1,7 +1,7 @@
 use anyhow::Result;
 use http_body_util::{BodyExt, Empty};
 use hyper::body::{Body as _, Bytes, Incoming};
-use hyper::header::{CONNECTION, HeaderValue, RETRY_AFTER, UPGRADE};
+use hyper::header::{CONNECTION, HeaderName, HeaderValue, RETRY_AFTER, UPGRADE};
 use hyper::{Method, Request, Response, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
 use std::convert::Infallible;
@@ -10,7 +10,7 @@ use tokio::io::copy_bidirectional;
 use tokio::time::timeout;
 
 use crate::proxy::proxy_l7::L7Router;
-use crate::proxy::proxy_l7::headers::{X_PROXY, build_headers, strip_hop_by_hop};
+use crate::proxy::proxy_l7::headers::{build_headers, strip_hop_by_hop};
 use crate::proxy::proxy_l7::response::{RespBody, text_response, tracked_body};
 
 #[derive(Clone)]
@@ -19,6 +19,7 @@ struct Backend(String);
 const WS_CONNECTION_UPGRADE: HeaderValue = HeaderValue::from_static("upgrade");
 const WS_UPGRADE_PROTOCOL: HeaderValue = HeaderValue::from_static("websocket");
 const HEADER_PROX: HeaderValue = HeaderValue::from_static("prox");
+pub const X_PROXY: HeaderName = HeaderName::from_static("x-proxy");
 
 pub async fn access_log(
     router: Arc<L7Router>,
