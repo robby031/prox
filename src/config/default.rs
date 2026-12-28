@@ -2,6 +2,14 @@ pub fn default_max_connections() -> usize {
     1024
 }
 
+pub fn default_max_body_bytes() -> usize {
+    10 * 1024 * 1024
+}
+
+pub fn default_graceful_shutdown_timeout_sec() -> u64 {
+    10
+}
+
 pub fn default_handshake_timeout() -> u64 {
     5
 }

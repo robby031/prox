@@ -26,7 +26,6 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_secs(100);
-const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub async fn run(
     listen_addr: &str,
@@ -35,6 +34,8 @@ pub async fn run(
     shutdown: CancellationToken,
     max_connections: usize,
     header_read_timeout_sec: u64,
+    max_body_bytes: usize,
+    graceful_shutdown_timeout_sec: u64,
 ) -> Result<()> {
     let listener = TcpListener::bind(listen_addr).await?;
     tracing::info!("L7 proxy listening on {listen_addr}");
@@ -86,6 +87,7 @@ pub async fn run(
                                 "https",
                                 shutdown,
                                 read_timeout,
+                                max_body_bytes,
                                 permit,
                                 tracker,
                             )
@@ -103,6 +105,7 @@ pub async fn run(
                         "http",
                         shutdown,
                         read_timeout,
+                        max_body_bytes,
                         permit,
                         tracker,
                     )
@@ -114,9 +117,12 @@ pub async fn run(
 
     drop(listener);
     tracker.close();
-    if tokio::time::timeout(GRACEFUL_SHUTDOWN_TIMEOUT, tracker.wait())
-        .await
-        .is_err()
+    if tokio::time::timeout(
+        Duration::from_secs(graceful_shutdown_timeout_sec),
+        tracker.wait(),
+    )
+    .await
+    .is_err()
     {
         tracing::warn!("L7: time limit expired, remaining connections terminated");
     }
@@ -130,6 +136,7 @@ async fn serve_conn<S>(
     proto: &'static str,
     shutdown: CancellationToken,
     read_timeout: u64,
+    max_body_bytes: usize,
     permit: Arc<OwnedSemaphorePermit>,
     tracker: TaskTracker,
 ) where
@@ -141,6 +148,7 @@ async fn serve_conn<S>(
             req,
             ip,
             proto,
+            max_body_bytes,
             Arc::clone(&permit),
             tracker.clone(),
         )
@@ -182,7 +190,12 @@ mod tests {
     use crate::lb::{Balance, round_robin::RoundRobin};
     use http_body_util::{BodyExt, Empty};
     use hyper::Request;
+    use hyper::Response;
     use hyper::body::Bytes;
+    use hyper::server::conn::http1;
+    use hyper::service::service_fn;
+    use hyper_util::rt::TokioIo;
+    use std::convert::Infallible;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
     use tokio_rustls::rustls;
@@ -254,7 +267,19 @@ mod tests {
         let shutdown = CancellationToken::new();
         let proxy_task = tokio::spawn({
             let shutdown = shutdown.clone();
-            async move { run(&proxy_addr.to_string(), router, None, shutdown, 1, 10).await }
+            async move {
+                run(
+                    &proxy_addr.to_string(),
+                    router,
+                    None,
+                    shutdown,
+                    1,
+                    10,
+                    1024,
+                    10,
+                )
+                .await
+            }
         });
 
         let mut first = timeout(Duration::from_secs(2), async {
@@ -390,7 +415,19 @@ mod tests {
         let shutdown = CancellationToken::new();
         let proxy_task = tokio::spawn({
             let shutdown = shutdown.clone();
-            async move { run(&proxy_addr.to_string(), router, None, shutdown, 1, 10).await }
+            async move {
+                run(
+                    &proxy_addr.to_string(),
+                    router,
+                    None,
+                    shutdown,
+                    1,
+                    10,
+                    1024,
+                    10,
+                )
+                .await
+            }
         });
 
         let mut client = timeout(Duration::from_secs(2), async {
@@ -433,5 +470,117 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn rejects_oversized_request_bodies() {
+        let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend_addr = backend.local_addr().unwrap();
+        let backend_task = tokio::spawn(async move {
+            loop {
+                let (stream, _) = backend.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let service = service_fn(|req: Request<hyper::body::Incoming>| async move {
+                        let status = if req.into_body().collect().await.is_ok() {
+                            hyper::StatusCode::OK
+                        } else {
+                            hyper::StatusCode::BAD_REQUEST
+                        };
+                        Ok::<_, Infallible>(
+                            Response::builder()
+                                .status(status)
+                                .body(http_body_util::Full::new(Bytes::new()))
+                                .unwrap(),
+                        )
+                    });
+                    let _ = http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await;
+                });
+            }
+        });
+
+        let address = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = address.local_addr().unwrap();
+        drop(address);
+        let pool = Arc::new(RoundRobin::new(
+            "test",
+            vec![backend_addr.to_string()],
+            1000,
+            Balance::RoundRobin,
+        ));
+        let router = Arc::new(ArcSwap::from_pointee(
+            L7Router::new(
+                vec![],
+                pool,
+                1000,
+                1,
+                HashMap::new(),
+                None,
+                None,
+                3600,
+                None,
+            )
+            .unwrap(),
+        ));
+        let shutdown = CancellationToken::new();
+        let proxy_task = tokio::spawn({
+            let shutdown = shutdown.clone();
+            async move {
+                run(
+                    &proxy_addr.to_string(),
+                    router,
+                    None,
+                    shutdown,
+                    3,
+                    10,
+                    5,
+                    10,
+                )
+                .await
+            }
+        });
+
+        for (request, status) in [
+            (
+                b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\nhello".as_slice(),
+                "HTTP/1.1 200",
+            ),
+            (
+                b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 6\r\n\r\n123456".as_slice(),
+                "HTTP/1.1 413",
+            ),
+            (
+                b"POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n6\r\n123456\r\n0\r\n\r\n".as_slice(),
+                "HTTP/1.1 413",
+            ),
+        ] {
+            let mut client = timeout(Duration::from_secs(2), async {
+                loop {
+                    match TcpStream::connect(proxy_addr).await {
+                        Ok(stream) => break stream,
+                        Err(_) => tokio::task::yield_now().await,
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            client.write_all(request).await.unwrap();
+            let headers = timeout(Duration::from_secs(2), read_headers(&mut client))
+                .await
+                .unwrap();
+            assert!(headers.starts_with(status));
+            if status == "HTTP/1.1 413" {
+                assert!(headers.to_ascii_lowercase().contains("connection: close"));
+            }
+        }
+
+        shutdown.cancel();
+        timeout(Duration::from_secs(2), proxy_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        backend_task.abort();
     }
 }

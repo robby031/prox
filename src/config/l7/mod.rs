@@ -4,7 +4,8 @@ pub mod route;
 mod tls;
 
 use crate::config::default::{
-    default_interval_sec, default_max_attempt, default_max_connections, default_timeout_ms,
+    default_graceful_shutdown_timeout_sec, default_interval_sec, default_max_attempt,
+    default_max_body_bytes, default_max_connections, default_timeout_ms,
 };
 use crate::config::l7::headers::HeadersConfig;
 use crate::config::l7::rate_limit::RateLimitConfig;
@@ -34,8 +35,12 @@ pub struct L7Config {
     pub backend_ca_cert: Option<String>,
     #[serde(default = "default_max_connections")]
     pub max_connections: usize,
+    #[serde(default = "default_max_body_bytes")]
+    pub max_body_bytes: usize,
     #[serde(default = "default_interval_sec")]
     pub interval_health: u64,
+    #[serde(default = "default_graceful_shutdown_timeout_sec")]
+    pub graceful_shutdown_timeout_sec: u64,
 }
 
 impl L7Config {
@@ -54,6 +59,14 @@ impl L7Config {
             "config.l7.headers.header_read_timeout_sec must be > 0"
         );
         ensure!(self.max_attempt > 0, "config.l7.max_attempt must be > 0");
+        ensure!(
+            self.max_body_bytes > 0,
+            "config.l7.max_body_bytes must be > 0"
+        );
+        ensure!(
+            self.graceful_shutdown_timeout_sec > 0,
+            "config.l7.graceful_shutdown_timeout_sec must be > 0"
+        );
         for backend in &self.backends {
             validate_backend(backend)?;
         }
@@ -94,7 +107,7 @@ pub fn validate_backend(backend: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_backend;
+    use super::{L7Config, validate_backend};
 
     #[test]
     fn backend_accepts_http_and_https_origins() {
@@ -114,5 +127,20 @@ mod tests {
         ] {
             assert!(validate_backend(backend).is_err(), "{backend}");
         }
+    }
+
+    #[test]
+    fn defaults_and_validates_request_limits() {
+        let config: L7Config =
+            toml::from_str("listen_addr = '127.0.0.1:8080'\nbackends = ['127.0.0.1:3000']")
+                .unwrap();
+        assert_eq!(config.max_body_bytes, 10 * 1024 * 1024);
+        assert_eq!(config.graceful_shutdown_timeout_sec, 10);
+
+        let config: L7Config = toml::from_str(
+            "listen_addr = '127.0.0.1:8080'\nbackends = ['127.0.0.1:3000']\nmax_body_bytes = 0",
+        )
+        .unwrap();
+        assert!(config.validate().is_err());
     }
 }

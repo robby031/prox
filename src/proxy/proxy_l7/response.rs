@@ -14,7 +14,8 @@ use crate::lb::round_robin::BackendGuard;
 use crate::proxy::proxy_l7::tls::load_backend_ca;
 
 pub type RespBody = BoxBody<Bytes, hyper::Error>;
-pub type HttpClient = Client<HttpsConnector<HttpConnector>, RespBody>;
+pub type ReqBody = BoxBody<Bytes, Box<dyn std::error::Error + Send + Sync>>;
+pub type HttpClient = Client<HttpsConnector<HttpConnector>, ReqBody>;
 
 pub fn build_client(backend_ca_cert: Option<&str>) -> Result<HttpClient> {
     let mut roots = rustls::RootCertStore::empty();

@@ -89,6 +89,11 @@ async fn main() -> Result<()> {
                 if current.listen_addr != next.listen_addr {
                     tracing::warn!("config.l4.listen_addr changed; restart required");
                 }
+                if current.graceful_shutdown_timeout_sec != next.graceful_shutdown_timeout_sec {
+                    tracing::warn!(
+                        "config.l4.graceful_shutdown_timeout_sec changed; restart required"
+                    );
+                }
             }
             if let (Some(current), Some(next)) = (&initial_cfg.l7, &updated.l7) {
                 if current.listen_addr != next.listen_addr {
@@ -107,6 +112,14 @@ async fn main() -> Result<()> {
                 }
                 if current.max_connections != next.max_connections {
                     tracing::warn!("config.l7.max_connections changed; restart required");
+                }
+                if current.max_body_bytes != next.max_body_bytes {
+                    tracing::warn!("config.l7.max_body_bytes changed; restart required");
+                }
+                if current.graceful_shutdown_timeout_sec != next.graceful_shutdown_timeout_sec {
+                    tracing::warn!(
+                        "config.l7.graceful_shutdown_timeout_sec changed; restart required"
+                    );
                 }
                 if current.headers.header_read_timeout_sec != next.headers.header_read_timeout_sec {
                     tracing::warn!(
@@ -162,7 +175,13 @@ async fn main() -> Result<()> {
 
     let l4 = async {
         if let (Some(l4), Some(pool)) = (&cfg.l4, l4_pool) {
-            proxy::proxy_l4::run(&l4.listen_addr, pool, shutdown.clone()).await?;
+            proxy::proxy_l4::run(
+                &l4.listen_addr,
+                pool,
+                shutdown.clone(),
+                l4.graceful_shutdown_timeout_sec,
+            )
+            .await?;
         }
         anyhow::Ok(())
     };
@@ -176,6 +195,8 @@ async fn main() -> Result<()> {
                 shutdown.clone(),
                 l7.max_connections,
                 l7.headers.header_read_timeout_sec,
+                l7.max_body_bytes,
+                l7.graceful_shutdown_timeout_sec,
             )
             .await?;
         }

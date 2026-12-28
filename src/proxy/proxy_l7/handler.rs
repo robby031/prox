@@ -1,11 +1,12 @@
 use anyhow::Result;
-use http_body_util::{BodyExt, Empty};
+use http_body_util::{BodyExt, Empty, LengthLimitError, Limited};
 use hyper::body::{Body as _, Bytes, Incoming};
-use hyper::header::{CONNECTION, HeaderName, HeaderValue, RETRY_AFTER, UPGRADE};
+use hyper::header::{CONNECTION, CONTENT_LENGTH, HeaderName, HeaderValue, RETRY_AFTER, UPGRADE};
 use hyper::{Method, Request, Response, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
 use std::convert::Infallible;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::io::copy_bidirectional;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::timeout;
@@ -13,7 +14,7 @@ use tokio_util::task::TaskTracker;
 
 use crate::proxy::proxy_l7::L7Router;
 use crate::proxy::proxy_l7::headers::{build_headers, strip_hop_by_hop};
-use crate::proxy::proxy_l7::response::{RespBody, text_response, tracked_body};
+use crate::proxy::proxy_l7::response::{ReqBody, RespBody, text_response, tracked_body};
 
 #[derive(Clone)]
 struct Backend(String);
@@ -28,6 +29,7 @@ pub async fn access_log(
     req: Request<Incoming>,
     client_ip: std::net::IpAddr,
     proto: &'static str,
+    max_body_bytes: usize,
     permit: Arc<OwnedSemaphorePermit>,
     tracker: TaskTracker,
 ) -> Result<Response<RespBody>, Infallible> {
@@ -41,7 +43,18 @@ pub async fn access_log(
         .to_string();
 
     let res = match router.check_rate_limit(&path, req.headers(), client_ip) {
-        Ok(()) => handle_request(router, req, client_ip, proto, permit, tracker).await?,
+        Ok(()) => {
+            handle_request(
+                router,
+                req,
+                client_ip,
+                proto,
+                max_body_bytes,
+                permit,
+                tracker,
+            )
+            .await?
+        }
         Err(seconds) => {
             let mut response = text_response(StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded");
             response
@@ -76,10 +89,20 @@ async fn handle_request(
     req: Request<Incoming>,
     client_ip: std::net::IpAddr,
     proto: &'static str,
+    max_body_bytes: usize,
     permit: Arc<OwnedSemaphorePermit>,
     tracker: TaskTracker,
 ) -> Result<Response<RespBody>, Infallible> {
     let mut req = req;
+    if req
+        .headers()
+        .get(CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        .is_some_and(|length| length > max_body_bytes as u64)
+    {
+        return Ok(body_too_large_response());
+    }
     let is_ws = req
         .headers()
         .get(UPGRADE)
@@ -98,7 +121,17 @@ async fn handle_request(
         1
     };
 
-    let mut body = Some(body.boxed());
+    let body_too_large = Arc::new(AtomicBool::new(false));
+    let overflowed = Arc::clone(&body_too_large);
+    let body: ReqBody = Limited::new(body, max_body_bytes)
+        .map_err(move |err| {
+            if err.downcast_ref::<LengthLimitError>().is_some() {
+                overflowed.store(true, Ordering::Relaxed);
+            }
+            err
+        })
+        .boxed();
+    let mut body = Some(body);
     let mut last_error = (StatusCode::BAD_GATEWAY, "upstream error");
     let path_query = forward_path_query(&parts.uri, stripped_prefix);
 
@@ -150,7 +183,11 @@ async fn handle_request(
             out.headers_mut().insert(UPGRADE, WS_UPGRADE_PROTOCOL);
         }
 
-        match timeout(req_timeout, router.client.request(out)).await {
+        let result = timeout(req_timeout, router.client.request(out)).await;
+        if body_too_large.load(Ordering::Relaxed) {
+            return Ok(body_too_large_response());
+        }
+        match result {
             Ok(Ok(mut res)) if is_ws && res.status() == StatusCode::SWITCHING_PROTOCOLS => {
                 let backend_upgrade = hyper::upgrade::on(&mut res);
                 if let Some(client_upgrade) = client_upgrade.take() {
@@ -197,6 +234,14 @@ async fn handle_request(
     }
 
     Ok(text_response(last_error.0, last_error.1))
+}
+
+fn body_too_large_response() -> Response<RespBody> {
+    let mut response = text_response(StatusCode::PAYLOAD_TOO_LARGE, "request body too large");
+    response
+        .headers_mut()
+        .insert(CONNECTION, HeaderValue::from_static("close"));
+    response
 }
 
 fn forward_path_query(uri: &Uri, prefix: Option<&str>) -> String {

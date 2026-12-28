@@ -13,6 +13,7 @@ Proxy TCP level 4. Meneruskan koneksi mentah ke backend tanpa membaca HTTP.
 | `balance`         | `round_robin` | Strategi pemilihan backend: `round_robin` atau `least_conn`.                                |
 | `timeout_ms`      | `2000`        | Batas waktu koneksi TCP ke setiap backend dan batas waktu health check. Harus lebih dari 0. |
 | `interval_health` | `5`           | Interval health check. Default 5 detik.                                                     |
+| `graceful_shutdown_timeout_sec` | `10` | Batas waktu menunggu koneksi aktif saat shutdown, dalam detik. Harus lebih dari 0. |
 
 Health check default berjalan setiap 5 detik dengan mencoba koneksi TCP ke tiap backend. Backend yang gagal dilewati, kecuali semua backend sedang terdeteksi down. Jika koneksi backend gagal atau timeout, proxy mencoba backend berikutnya sampai ada yang berhasil. Jika semua gagal, koneksi klien ditutup.
 
@@ -33,13 +34,17 @@ Proxy HTTP level 7 dengan routing, retry, rate limit, dan TLS opsional.
 | `tls`             | tidak aktif   | Mengaktifkan HTTPS pada listener. Tanpa ini listener melayani HTTP biasa.                                                                |
 | `backend_ca_cert` | tidak ada     | Path file CA PEM tambahan untuk memverifikasi sertifikat backend HTTPS.                                                                  |
 | `max_connections` | `1024`        | Jumlah maksimal koneksi aktif yang ditangani bersamaan. Koneksi baru menunggu sampai ada slot kosong.                                    |
+| `max_body_bytes`  | `10485760`    | Batas ukuran body request dalam byte (10 MiB). Harus lebih dari 0.                                                                        |
 | `interval_health` | `5`           | Interval health check. Default 5 detik.                                                                                                  |
+| `graceful_shutdown_timeout_sec` | `10` | Batas waktu menunggu koneksi aktif saat shutdown, dalam detik. Harus lebih dari 0. |
 
 Health check default berjalan setiap 5 detik untuk pool fallback dan setiap pool route. Backend yang gagal koneksi ditandai down dan dilewati. Backend yang timeout tidak ditandai down. Request yang gagal karena error koneksi atau timeout diulang ke backend lain jika metode idempotent, body kosong, dan `max_attempt` masih tersisa. Respons sukses dari backend diberi header `x-proxy: prox`.
 
+Body request diteruskan secara streaming dan dibatasi oleh `max_body_bytes`. Request dengan `Content-Length` di atas batas langsung mendapat `413`. Jika body yang dikirim secara streaming melewati batas, penerusan dihentikan dan proxy mengembalikan `413` bila respons backend belum dikirim.
+
 Backend HTTPS memakai root CA publik bawaan dan memverifikasi nama host pada URL backend. Untuk CA internal, isi `backend_ca_cert` dengan file sertifikat CA PEM. File ini ditambahkan ke root CA publik. Health check backend tetap berupa koneksi TCP.
 
-Koneksi WebSocket yang berhasil upgrade tetap memakai satu slot `max_connections` sampai tunnel ditutup. Saat shutdown, tunnel yang masih aktif ditunggu hingga 10 detik sebelum proses berhenti.
+Koneksi WebSocket yang berhasil upgrade tetap memakai satu slot `max_connections` sampai tunnel ditutup. Saat shutdown, tunnel yang masih aktif ditunggu hingga `graceful_shutdown_timeout_sec` sebelum proses berhenti.
 
 ## `[[config.l7.routes]]`
 
@@ -119,4 +124,4 @@ Sinyal `SIGHUP` membaca ulang `config.toml`. Jika file tidak valid atau validasi
 
 Perubahan yang diterapkan tanpa restart: `backends`, `balance`, `timeout_ms`, `max_attempt`, `routes`, `headers`, `rate_limit`, dan `backend_ca_cert`.
 
-Perubahan yang butuh restart dan tidak diterapkan saat reload: `listen_addr` pada L4, L7, dan metrics, blok `tls`, `max_connections`, `header_read_timeout_sec`, serta menambah atau menghapus `[config.l4]` atau `[config.l7]`.
+Perubahan yang butuh restart dan tidak diterapkan saat reload: `listen_addr` pada L4, L7, dan metrics, blok `tls`, `max_connections`, `max_body_bytes`, `graceful_shutdown_timeout_sec`, `header_read_timeout_sec`, serta menambah atau menghapus `[config.l4]` atau `[config.l7]`.
