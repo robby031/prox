@@ -136,7 +136,14 @@ async fn handle_request(
     let path_query = forward_path_query(&parts.uri, stripped_prefix);
 
     for attempt in 1..=max_attempts {
-        let (addr, guard) = lb.reserve();
+        let Some((addr, guard)) = lb.reserve_available() else {
+            let mut response =
+                text_response(StatusCode::SERVICE_UNAVAILABLE, "all backends cooling down");
+            response
+                .headers_mut()
+                .insert(CONNECTION, HeaderValue::from_static("close"));
+            return Ok(response);
+        };
         let backend_url = if addr.starts_with("http://") || addr.starts_with("https://") {
             format!("{addr}{path_query}")
         } else {
@@ -189,6 +196,7 @@ async fn handle_request(
         }
         match result {
             Ok(Ok(mut res)) if is_ws && res.status() == StatusCode::SWITCHING_PROTOCOLS => {
+                guard.record_success();
                 let backend_upgrade = hyper::upgrade::on(&mut res);
                 if let Some(client_upgrade) = client_upgrade.take() {
                     tracker.spawn(async move {
@@ -212,12 +220,19 @@ async fn handle_request(
             }
 
             Ok(Ok(mut res)) => {
+                let server_error = res.status().is_server_error();
+                if server_error {
+                    guard.record_failure();
+                } else {
+                    guard.record_success();
+                }
                 strip_hop_by_hop(res.headers_mut());
                 res.extensions_mut().insert(Backend(addr.to_string()));
                 res.headers_mut().insert(X_PROXY, HEADER_PROX);
-                return Ok(res.map(|b| tracked_body(b, guard)));
+                return Ok(res.map(|b| tracked_body(b, guard, !server_error)));
             }
             Ok(Err(err)) => {
+                guard.record_failure();
                 if err.is_connect() {
                     lb.mark_down(addr);
                 }
@@ -227,6 +242,7 @@ async fn handle_request(
                 last_error = (StatusCode::BAD_GATEWAY, "upstream error");
             }
             Err(_) => {
+                guard.record_failure();
                 tracing::warn!("L7 timeout from {addr} (attempt {attempt}/{max_attempts})");
                 last_error = (StatusCode::GATEWAY_TIMEOUT, "upstream timeout");
             }

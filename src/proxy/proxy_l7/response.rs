@@ -41,13 +41,15 @@ pub fn build_client(backend_ca_cert: Option<&str>) -> Result<HttpClient> {
 struct GuardedBody<B> {
     inner: Pin<Box<B>>,
     guard: Option<BackendGuard>,
+    record_error: bool,
 }
 
 impl<B> GuardedBody<B> {
-    fn new(inner: B, guard: BackendGuard) -> Self {
+    fn new(inner: B, guard: BackendGuard, record_error: bool) -> Self {
         Self {
             inner: Box::pin(inner),
             guard: Some(guard),
+            record_error,
         }
     }
 }
@@ -62,6 +64,11 @@ impl<B: Body> Body for GuardedBody<B> {
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         let this = self.get_mut();
         let frame = this.inner.as_mut().poll_frame(cx);
+        if matches!(&frame, Poll::Ready(Some(Err(_)))) && this.record_error {
+            if let Some(guard) = &this.guard {
+                guard.record_failure();
+            }
+        }
         if matches!(&frame, Poll::Ready(None) | Poll::Ready(Some(Err(_)))) {
             this.guard.take();
         }
@@ -77,8 +84,8 @@ impl<B: Body> Body for GuardedBody<B> {
     }
 }
 
-pub fn tracked_body(body: Incoming, guard: BackendGuard) -> RespBody {
-    GuardedBody::new(body, guard).boxed()
+pub fn tracked_body(body: Incoming, guard: BackendGuard, record_error: bool) -> RespBody {
+    GuardedBody::new(body, guard, record_error).boxed()
 }
 
 pub fn text_response(status: StatusCode, msg: &str) -> Response<RespBody> {
@@ -122,8 +129,8 @@ mod tests {
             100,
             Balance::LeastConn,
         ));
-        let (_, guard) = lb.reserve();
-        let mut body = GuardedBody::new(Full::new(Bytes::from_static(b"ok")), guard);
+        let (_, guard) = lb.reserve_available().unwrap();
+        let mut body = GuardedBody::new(Full::new(Bytes::from_static(b"ok")), guard, false);
 
         assert_eq!(Arc::strong_count(&lb), 2);
         assert!(body.frame().await.is_some());
@@ -131,15 +138,31 @@ mod tests {
         assert!(body.frame().await.is_none());
         assert_eq!(Arc::strong_count(&lb), 1);
 
-        let (_, guard) = lb.reserve();
-        let body = GuardedBody::new(Full::new(Bytes::from_static(b"ok")), guard);
+        let (_, guard) = lb.reserve_available().unwrap();
+        let body = GuardedBody::new(Full::new(Bytes::from_static(b"ok")), guard, false);
         assert_eq!(Arc::strong_count(&lb), 2);
         drop(body);
         assert_eq!(Arc::strong_count(&lb), 1);
 
-        let (_, guard) = lb.reserve();
-        let mut body = GuardedBody::new(ErrorBody, guard);
+        let (_, guard) = lb.reserve_available().unwrap();
+        let mut body = GuardedBody::new(ErrorBody, guard, false);
         assert!(body.frame().await.unwrap().is_err());
         assert_eq!(Arc::strong_count(&lb), 1);
+    }
+
+    #[tokio::test]
+    async fn failed_response_body_opens_circuit() {
+        let lb = Arc::new(RoundRobin::new_with_circuit(
+            "test",
+            vec!["a:1".into()],
+            100,
+            Balance::RoundRobin,
+            Some((1, std::time::Duration::from_secs(1))),
+        ));
+        let (_, guard) = lb.reserve_available().unwrap();
+        let mut body = GuardedBody::new(ErrorBody, guard, true);
+
+        assert!(body.frame().await.unwrap().is_err());
+        assert!(lb.reserve_available().is_none());
     }
 }

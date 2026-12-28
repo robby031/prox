@@ -1,3 +1,4 @@
+use crate::config::l7::circuit_breaker::CircuitBreakerConfig;
 use crate::config::l7::rate_limit::RateLimitConfig;
 use crate::config::l7::route::RouteConfig;
 use crate::lb::round_robin::RoundRobin;
@@ -50,6 +51,7 @@ impl L7Router {
         interval_health: u64,
         backend_ca_cert: Option<&str>,
         health_path: &str,
+        circuit_breaker_cfg: Option<CircuitBreakerConfig>,
     ) -> Result<Self> {
         let mut routes = routes_cfg
             .into_iter()
@@ -62,7 +64,17 @@ impl L7Router {
                 let name = host
                     .as_ref()
                     .map_or_else(|| r.prefix.clone(), |host| format!("{host}{}", r.prefix));
-                let lb = Arc::new(RoundRobin::new(name, r.backends, r.timeout_ms, r.balance));
+                let circuit_breaker = r
+                    .circuit_breaker
+                    .or_else(|| circuit_breaker_cfg.clone())
+                    .map(|config| config.settings());
+                let lb = Arc::new(RoundRobin::new_with_circuit(
+                    name,
+                    r.backends,
+                    r.timeout_ms,
+                    r.balance,
+                    circuit_breaker,
+                ));
                 let timeout = Duration::from_millis(r.timeout_ms);
 
                 Ok(RoutePool {
@@ -239,6 +251,7 @@ mod tests {
             headers: HashMap::new(),
             rate_limit: None,
             health_path: None,
+            circuit_breaker: None,
         };
         let routes = vec![
             route(None, "/"),
@@ -266,6 +279,7 @@ mod tests {
             5,
             None,
             "/",
+            None,
         )
         .unwrap();
         assert!(router.routes.iter().all(|route| route.health_path == "/"));
@@ -303,6 +317,7 @@ mod tests {
             headers: HashMap::new(),
             rate_limit: None,
             health_path: Some("/ready".into()),
+            circuit_breaker: None,
         };
         let fallback = Arc::new(RoundRobin::new(
             "l7",
@@ -321,6 +336,7 @@ mod tests {
             5,
             None,
             "/health",
+            None,
         )
         .unwrap();
 
@@ -345,6 +361,7 @@ mod tests {
             headers: HashMap::new(),
             rate_limit,
             health_path: None,
+            circuit_breaker: None,
         };
         let routes = vec![
             route("/api", None, None),
@@ -379,6 +396,7 @@ mod tests {
             5,
             None,
             "/",
+            None,
         )
         .unwrap();
         let ip = "127.0.0.1".parse().unwrap();
@@ -415,6 +433,7 @@ mod tests {
             headers: HashMap::new(),
             rate_limit: None,
             health_path: None,
+            circuit_breaker: None,
         };
         let router = L7Router::new(
             vec![route],
@@ -427,6 +446,7 @@ mod tests {
             5,
             None,
             "/",
+            None,
         )
         .unwrap();
 

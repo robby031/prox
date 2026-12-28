@@ -197,7 +197,7 @@ mod tests {
     use hyper::service::service_fn;
     use hyper_util::rt::TokioIo;
     use std::convert::Infallible;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
     use tokio_rustls::rustls;
@@ -264,6 +264,7 @@ mod tests {
                 3600,
                 None,
                 "/",
+                None,
             )
             .unwrap(),
         ));
@@ -421,6 +422,7 @@ mod tests {
                 3600,
                 Some(ca_file.path().to_str().unwrap()),
                 "/",
+                None,
             )
             .unwrap(),
         ));
@@ -540,6 +542,7 @@ mod tests {
                 3600,
                 None,
                 "/",
+                None,
             )
             .unwrap(),
         ));
@@ -594,6 +597,138 @@ mod tests {
                 assert!(headers.to_ascii_lowercase().contains("connection: close"));
             }
         }
+
+        shutdown.cancel();
+        timeout(Duration::from_secs(2), proxy_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        backend_task.abort();
+    }
+
+    #[tokio::test]
+    async fn circuit_breaker_counts_backend_errors_and_timeouts() {
+        let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend_addr = backend.local_addr().unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let backend_requests = Arc::clone(&requests);
+        let backend_task = tokio::spawn(async move {
+            loop {
+                let (stream, _) = backend.accept().await.unwrap();
+                let requests = Arc::clone(&backend_requests);
+                tokio::spawn(async move {
+                    let service = service_fn(move |req: Request<hyper::body::Incoming>| {
+                        let requests = Arc::clone(&requests);
+                        async move {
+                            let status = if req.uri().path() == "/health" {
+                                hyper::StatusCode::OK
+                            } else {
+                                match requests.fetch_add(1, Ordering::Relaxed) {
+                                    0 | 3 => hyper::StatusCode::INTERNAL_SERVER_ERROR,
+                                    1 => {
+                                        tokio::time::sleep(Duration::from_millis(300)).await;
+                                        hyper::StatusCode::OK
+                                    }
+                                    _ => hyper::StatusCode::OK,
+                                }
+                            };
+                            Ok::<_, Infallible>(
+                                Response::builder()
+                                    .status(status)
+                                    .body(http_body_util::Full::new(Bytes::new()))
+                                    .unwrap(),
+                            )
+                        }
+                    });
+                    let _ = http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await;
+                });
+            }
+        });
+
+        let address = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = address.local_addr().unwrap();
+        drop(address);
+        let pool = Arc::new(RoundRobin::new_with_circuit(
+            "test",
+            vec![backend_addr.to_string()],
+            100,
+            Balance::RoundRobin,
+            Some((2, Duration::from_millis(200))),
+        ));
+        let router = Arc::new(ArcSwap::from_pointee(
+            L7Router::new(
+                vec![],
+                pool,
+                100,
+                1,
+                HashMap::new(),
+                None,
+                None,
+                3600,
+                None,
+                "/health",
+                None,
+            )
+            .unwrap(),
+        ));
+        let shutdown = CancellationToken::new();
+        let proxy_task = tokio::spawn({
+            let shutdown = shutdown.clone();
+            async move {
+                run(
+                    &proxy_addr.to_string(),
+                    router,
+                    None,
+                    shutdown,
+                    10,
+                    10,
+                    1024,
+                    10,
+                )
+                .await
+            }
+        });
+
+        for status in [500, 504, 503] {
+            let mut client = timeout(Duration::from_secs(2), async {
+                loop {
+                    match TcpStream::connect(proxy_addr).await {
+                        Ok(stream) => break stream,
+                        Err(_) => tokio::task::yield_now().await,
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            client
+                .write_all(b"GET /work HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            let headers = read_headers(&mut client).await;
+            assert!(
+                headers.starts_with(&format!("HTTP/1.1 {status}")),
+                "{headers}"
+            );
+        }
+        assert_eq!(requests.load(Ordering::Relaxed), 2);
+
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        for status in [200, 500, 200] {
+            let mut client = TcpStream::connect(proxy_addr).await.unwrap();
+            client
+                .write_all(b"GET /work HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            let headers = read_headers(&mut client).await;
+            assert!(
+                headers.starts_with(&format!("HTTP/1.1 {status}")),
+                "{headers}"
+            );
+        }
+        assert_eq!(requests.load(Ordering::Relaxed), 5);
 
         shutdown.cancel();
         timeout(Duration::from_secs(2), proxy_task)

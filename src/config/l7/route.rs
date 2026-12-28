@@ -1,4 +1,5 @@
 use crate::config::default::{default_max_attempt, default_timeout_ms};
+use crate::config::l7::circuit_breaker::CircuitBreakerConfig;
 use crate::config::l7::rate_limit::RateLimitConfig;
 use crate::config::l7::{validate_backend, validate_health_path};
 use crate::lb::Balance;
@@ -22,6 +23,7 @@ pub struct RouteConfig {
     #[serde(default)]
     pub headers: HashMap<String, String>,
     pub rate_limit: Option<RateLimitConfig>,
+    pub circuit_breaker: Option<CircuitBreakerConfig>,
     pub health_path: Option<String>,
 }
 
@@ -40,6 +42,9 @@ impl RouteConfig {
         ensure!(self.max_attempt > 0, "route {p}: max_attempt must be > 0");
         if let Some(rate_limit) = &self.rate_limit {
             rate_limit.validate(&format!("route {p} rate_limit"))?;
+        }
+        if let Some(circuit_breaker) = &self.circuit_breaker {
+            circuit_breaker.validate(&format!("route {p} circuit_breaker"))?;
         }
         Ok(())
     }

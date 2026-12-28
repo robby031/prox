@@ -210,11 +210,12 @@ async fn main() -> Result<()> {
 }
 
 fn build_router(l7: &config::l7::L7Config, secret: Option<String>) -> Result<Arc<L7Router>> {
-    let fallback = Arc::new(RoundRobin::new(
+    let fallback = Arc::new(RoundRobin::new_with_circuit(
         "l7",
         l7.backends.clone(),
         l7.timeout_ms,
         l7.balance,
+        l7.circuit_breaker.as_ref().map(|config| config.settings()),
     ));
     Ok(Arc::new(L7Router::new(
         l7.routes.clone(),
@@ -227,5 +228,34 @@ fn build_router(l7: &config::l7::L7Config, secret: Option<String>) -> Result<Arc
         l7.interval_health,
         l7.backend_ca_cert.as_deref(),
         &l7.health_path,
+        l7.circuit_breaker.clone(),
     )?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hyper::HeaderMap;
+
+    #[tokio::test]
+    async fn circuit_breaker_config_applies_to_fallback_and_route() {
+        let config: config::l7::L7Config = toml::from_str(
+            "listen_addr = '127.0.0.1:8080'\nbackends = ['127.0.0.1:1']\n[circuit_breaker]\nfailure_threshold = 2\ncooldown_sec = 30\n[[routes]]\nprefix = '/api'\nbackends = ['127.0.0.1:2']\ncircuit_breaker = { failure_threshold = 1, cooldown_sec = 30 }",
+        )
+        .unwrap();
+        config.validate().unwrap();
+        let router = build_router(&config, None).unwrap();
+
+        let fallback = router.select_pool("/other", &HeaderMap::new()).0;
+        let (_, guard) = fallback.reserve_available().unwrap();
+        guard.record_failure();
+        assert!(fallback.reserve_available().is_some());
+
+        let route = router.select_pool("/api", &HeaderMap::new()).0;
+        let (_, guard) = route.reserve_available().unwrap();
+        guard.record_failure();
+        assert!(route.reserve_available().is_none());
+
+        router.stop_tasks();
+    }
 }

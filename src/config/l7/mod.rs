@@ -1,3 +1,4 @@
+pub mod circuit_breaker;
 mod headers;
 pub mod rate_limit;
 pub mod route;
@@ -7,6 +8,7 @@ use crate::config::default::{
     default_graceful_shutdown_timeout_sec, default_health_path, default_interval_sec,
     default_max_attempt, default_max_body_bytes, default_max_connections, default_timeout_ms,
 };
+use crate::config::l7::circuit_breaker::CircuitBreakerConfig;
 use crate::config::l7::headers::HeadersConfig;
 use crate::config::l7::rate_limit::RateLimitConfig;
 use crate::config::l7::route::RouteConfig;
@@ -31,6 +33,7 @@ pub struct L7Config {
     #[serde(default)]
     pub headers: HeadersConfig,
     pub rate_limit: Option<RateLimitConfig>,
+    pub circuit_breaker: Option<CircuitBreakerConfig>,
     pub tls: Option<TlsConfig>,
     pub backend_ca_cert: Option<String>,
     #[serde(default = "default_max_connections")]
@@ -75,6 +78,9 @@ impl L7Config {
         }
         if let Some(rate_limit) = &self.rate_limit {
             rate_limit.validate("config.l7.rate_limit")?;
+        }
+        if let Some(circuit_breaker) = &self.circuit_breaker {
+            circuit_breaker.validate("config.l7.circuit_breaker")?;
         }
         for route in &self.routes {
             route.validate()?;

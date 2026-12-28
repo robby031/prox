@@ -28,6 +28,11 @@ timeout_ms = 10000
 # Opsional; graceful_shutdown_timeout_sec default 10 sec
 # graceful_shutdown_timeout_sec = 10
 
+# Opsional; circuit breaker per backend. Aktif jika kedua nilai diisi.
+# [config.l7.circuit_breaker]
+# failure_threshold = 3
+# cooldown_sec = 30
+
 [config.l7.tls]
 cert = "cert.pem"
 key = "key.pem"
@@ -62,6 +67,8 @@ timeout_ms = 2000
 headers = { x-env = "dev", x-service = "api" }
 # opsional; fallback ke [config.l7.rate_limit]
 # rate_limit = { requests_per_sec = 5, burst = 10, interval_clean_up = 60 }
+# Opsional; menimpa circuit breaker global untuk pool route ini.
+# circuit_breaker = { failure_threshold = 3, cooldown_sec = 30 }
 
 [config.metrics]
 listen_addr = "127.0.0.1:9100"
