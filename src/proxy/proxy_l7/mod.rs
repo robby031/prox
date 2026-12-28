@@ -26,7 +26,6 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_secs(100);
-const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -36,6 +35,7 @@ pub async fn run(
     tls: Option<TlsAcceptor>,
     shutdown: CancellationToken,
     max_connections: usize,
+    tls_handshake_timeout: u64,
 ) -> Result<()> {
     let listener = TcpListener::bind(listen_addr).await?;
     tracing::info!("L7 proxy listening on {listen_addr}");
@@ -71,7 +71,12 @@ pub async fn run(
             let _permit = permit;
             match tls {
                 Some(acceptor) => {
-                    match timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
+                    match timeout(
+                        Duration::from_secs(tls_handshake_timeout),
+                        acceptor.accept(stream),
+                    )
+                    .await
+                    {
                         Ok(Ok(s)) => serve_conn(s, router, peer.ip(), "https", shutdown).await,
                         Ok(Err(e)) => tracing::warn!("TLS handshake failed: {e}"),
                         Err(_) => tracing::warn!("TLS handshake timeout"),

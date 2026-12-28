@@ -1,3 +1,4 @@
+use crate::config::default::{default_interval_sec, default_timeout_ms};
 use crate::lb::Balance;
 use anyhow::{Result, ensure};
 use serde::Deserialize;
@@ -8,9 +9,9 @@ pub struct L4Config {
     pub backends: Vec<String>,
     #[serde(default)]
     pub balance: Balance,
-    #[serde(default = "super::default_timeout_ms")]
+    #[serde(default = "default_timeout_ms")]
     pub timeout_ms: u64,
-    #[serde(default = "super::default_interval_sec")]
+    #[serde(default = "default_interval_sec")]
     pub interval_health: u64,
 }
 

@@ -1,4 +1,5 @@
-use crate::config::config_l7::{RateLimitConfig, RouteConfig};
+use crate::config::l7::rate_limit::RateLimitConfig;
+use crate::config::l7::route::RouteConfig;
 use crate::lb::health;
 use crate::lb::round_robin::RoundRobin;
 use crate::proxy::proxy_l7::parse_headers;

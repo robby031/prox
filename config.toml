@@ -16,6 +16,8 @@ timeout_ms = 10000
 # interval_health = 5          
 # Opsional; max_connections default 1024                   
 # max_connections = 1024 
+# Opsional; tls_handshake_timeout default 5 sec     
+# tls_handshake_timeout = 5
 
 [config.l7.tls]
 cert = "cert.pem"

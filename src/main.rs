@@ -161,6 +161,7 @@ async fn main() -> Result<()> {
                 tls,
                 shutdown.clone(),
                 l7.max_connections,
+                l7.tls_handshake_timeout,
             )
             .await?;
         }
@@ -173,7 +174,7 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-fn build_router(l7: &config::config_l7::L7Config, secret: Option<String>) -> Result<Arc<L7Router>> {
+fn build_router(l7: &config::l7::L7Config, secret: Option<String>) -> Result<Arc<L7Router>> {
     let fallback = Arc::new(RoundRobin::new(
         "l7",
         l7.backends.clone(),

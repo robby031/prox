@@ -1,9 +1,12 @@
-pub mod config_l4;
-pub mod config_l7;
+pub mod default;
+pub mod l4;
+pub mod l7;
+pub mod metrics;
 
+use crate::config::metrics::MetricsConfig;
 use anyhow::{Context, Result, ensure};
-use config_l4::L4Config;
-use config_l7::L7Config;
+use l4::L4Config;
+use l7::L7Config;
 use serde::Deserialize;
 use std::fs;
 
@@ -18,32 +21,6 @@ pub struct ConfigSections {
     pub l7: Option<L7Config>,
     #[serde(default)]
     pub metrics: MetricsConfig,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct MetricsConfig {
-    #[serde(default = "default_metrics_listen_addr")]
-    pub listen_addr: String,
-}
-
-impl Default for MetricsConfig {
-    fn default() -> Self {
-        Self {
-            listen_addr: default_metrics_listen_addr(),
-        }
-    }
-}
-
-fn default_metrics_listen_addr() -> String {
-    "127.0.0.1:9100".to_string()
-}
-
-fn default_timeout_ms() -> u64 {
-    2000
-}
-
-fn default_interval_sec() -> u64 {
-    5
 }
 
 impl Config {

@@ -1,4 +1,4 @@
-use crate::config::config_l7::RateLimitConfig;
+use crate::config::l7::rate_limit::RateLimitConfig;
 use governor::clock::Clock;
 use governor::{DefaultKeyedRateLimiter, Quota, RateLimiter};
 use std::net::IpAddr;
