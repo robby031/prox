@@ -1,17 +1,21 @@
 [config.l4]
 listen_addr = "0.0.0.0:9000"
+# Loadbalancer: least_conn/round_robin
 balance = "round_robin"
 backends = ["127.0.0.1:3001", "127.0.0.1:3002"]
 timeout_ms = 2000
-# interval_health = 5                             # Opsional; interval_health default 5sec
+# Opsional; interval_health default 5sec
+# interval_health = 5                            
 
 [config.l7]
 listen_addr = "0.0.0.0:8080"
 balance = "least_conn"
 backends = ["127.0.0.1:3001", "127.0.0.1:3002"]
 timeout_ms = 10000
-# interval_health = 5                             # Opsional; interval_health default 5sec
-# max_connections = 1024 # Opsional; max_connections default 1024
+# Opsional; interval_health default 5sec
+# interval_health = 5          
+# Opsional; max_connections default 1024                   
+# max_connections = 1024 
 
 [config.l7.tls]
 cert = "cert.pem"
@@ -26,14 +30,18 @@ x-forwarded-proto = "http"
 
 [[config.l7.routes]]
 prefix = "/api"
-balance = "least_conn" # Loadbalancer: least_conn/round_robin
-strip_prefix = false   # true: /api/users diteruskan sebagai /users
-# host = "api.localhost"                         # opsional; tanpa host cocok untuk semua domain
+# Loadbalancer: least_conn/round_robin
+balance = "least_conn"
+# true: /api/users diteruskan sebagai /users
+strip_prefix = false
+# opsional; tanpa host cocok untuk semua domain
+# host = "api.localhost"                        
 backends = ["127.0.0.1:4001"]
 timeout_ms = 2000
 # max_attempt = 3
 headers = { x-env = "dev", x-service = "api" }
-# rate_limit = { requests_per_second = 5, burst = 10 } # opsional; fallback ke [config.l7.rate_limit]
+# opsional; fallback ke [config.l7.rate_limit]
+# rate_limit = { requests_per_second = 5, burst = 10 }
 
 [config.metrics]
 listen_addr = "127.0.0.1:9100"
