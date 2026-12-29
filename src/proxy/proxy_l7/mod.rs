@@ -3,7 +3,7 @@ mod headers;
 mod health;
 mod rate_limit;
 mod response;
-mod router;
+pub mod router;
 mod sign;
 #[cfg(test)]
 mod tests;

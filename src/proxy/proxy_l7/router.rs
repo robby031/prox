@@ -40,22 +40,25 @@ pub struct L7Router {
     health_tasks: Vec<JoinHandle<()>>,
 }
 
+pub struct RouterContext<'a> {
+    pub routes_cfg: Vec<RouteConfig>,
+    pub fallback: Arc<RoundRobin>,
+    pub fallback_timeout_ms: u64,
+    pub fallback_max_attempt: usize,
+    pub fallback_headers: HashMap<String, String>,
+    pub rate_limit_cfg: Option<RateLimitConfig>,
+    pub secret: Option<String>,
+    pub interval_health: u64,
+    pub backend_ca_cert: Option<&'a str>,
+    pub health_path: &'a str,
+    pub circuit_breaker_cfg: Option<CircuitBreakerConfig>,
+    pub error_page_paths: &'a HashMap<String, String>,
+}
+
 impl L7Router {
-    pub fn new(
-        routes_cfg: Vec<RouteConfig>,
-        fallback: Arc<RoundRobin>,
-        fallback_timeout_ms: u64,
-        fallback_max_attempt: usize,
-        fallback_headers: HashMap<String, String>,
-        rate_limit_cfg: Option<RateLimitConfig>,
-        secret: Option<String>,
-        interval_health: u64,
-        backend_ca_cert: Option<&str>,
-        health_path: &str,
-        circuit_breaker_cfg: Option<CircuitBreakerConfig>,
-        error_page_paths: &HashMap<String, String>,
-    ) -> Result<Self> {
-        let mut routes = routes_cfg
+    pub fn new(ctx: RouterContext<'_>) -> Result<Self> {
+        let mut routes = ctx
+            .routes_cfg
             .into_iter()
             .map(|r| {
                 let headers = parse_headers(&r.headers)?;
@@ -68,7 +71,7 @@ impl L7Router {
                     .map_or_else(|| r.prefix.clone(), |host| format!("{host}{}", r.prefix));
                 let circuit_breaker = r
                     .circuit_breaker
-                    .or_else(|| circuit_breaker_cfg.clone())
+                    .or_else(|| ctx.circuit_breaker_cfg.clone())
                     .map(|config| config.settings());
                 let lb = Arc::new(RoundRobin::new_with_options(
                     name,
@@ -85,9 +88,9 @@ impl L7Router {
                     headers,
                     rate_limit: r
                         .rate_limit
-                        .or_else(|| rate_limit_cfg.clone())
+                        .or_else(|| ctx.rate_limit_cfg.clone())
                         .map(RateLimit::new),
-                    health_path: r.health_path.unwrap_or_else(|| health_path.to_string()),
+                    health_path: r.health_path.unwrap_or_else(|| ctx.health_path.to_string()),
                     lb,
                     prefix: r.prefix,
                     strip_prefix: r.strip_prefix,
@@ -105,23 +108,23 @@ impl L7Router {
                 .then_with(|| b.prefix.len().cmp(&a.prefix.len()))
         });
 
-        let fallback_timeout = Duration::from_millis(fallback_timeout_ms);
-        let fallback_headers = parse_headers(&fallback_headers)?;
-        let client = build_client(backend_ca_cert)?;
-        let error_pages = ErrorPages::load(error_page_paths)?;
-        let rate_limit = rate_limit_cfg.map(RateLimit::new);
+        let fallback_timeout = Duration::from_millis(ctx.fallback_timeout_ms);
+        let fallback_headers = parse_headers(&ctx.fallback_headers)?;
+        let client = build_client(ctx.backend_ca_cert)?;
+        let error_pages = ErrorPages::load(ctx.error_page_paths)?;
+        let rate_limit = ctx.rate_limit_cfg.map(RateLimit::new);
         let mut health_tasks = vec![health::spawn(
-            Arc::clone(&fallback),
+            Arc::clone(&ctx.fallback),
             client.clone(),
-            interval_health,
-            health_path.to_string(),
+            ctx.interval_health,
+            ctx.health_path.to_string(),
             fallback_timeout,
         )];
         health_tasks.extend(routes.iter().map(|route| {
             health::spawn(
                 Arc::clone(&route.lb),
                 client.clone(),
-                interval_health,
+                ctx.interval_health,
                 route.health_path.clone(),
                 route.timeout,
             )
@@ -129,11 +132,11 @@ impl L7Router {
 
         Ok(Self {
             routes,
-            fallback,
+            fallback: ctx.fallback,
             fallback_timeout,
-            fallback_max_attempt,
+            fallback_max_attempt: ctx.fallback_max_attempt,
             fallback_headers,
-            secret,
+            secret: ctx.secret,
             client,
             error_pages,
             rate_limit,
@@ -262,21 +265,21 @@ mod tests {
         fallback: Arc<RoundRobin>,
         rate_limit: Option<RateLimitConfig>,
     ) -> L7Router {
-        L7Router::new(
-            routes,
-            fallback,
-            100,
-            1,
-            HashMap::new(),
-            rate_limit,
-            None,
-            5,
-            None,
-            "/",
-            None,
-            &HashMap::new(),
-        )
-        .unwrap()
+        let ctx = RouterContext {
+            routes_cfg: routes,
+            fallback: fallback,
+            fallback_timeout_ms: 100,
+            fallback_max_attempt: 1,
+            fallback_headers: HashMap::new(),
+            rate_limit_cfg: rate_limit,
+            secret: None,
+            interval_health: 5,
+            backend_ca_cert: None,
+            health_path: "/",
+            circuit_breaker_cfg: None,
+            error_page_paths: &HashMap::new(),
+        };
+        L7Router::new(ctx).unwrap()
     }
 
     #[test]

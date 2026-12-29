@@ -1,6 +1,7 @@
 use super::{L7Router, response, run};
 use crate::lb::Balance;
 use crate::lb::round_robin::RoundRobin;
+use crate::proxy::proxy_l7::router::RouterContext;
 use arc_swap::ArcSwap;
 use http_body_util::{BodyExt, Empty};
 use hyper::Request;
@@ -76,23 +77,21 @@ fn router(
     health_path: &str,
     backend_ca_cert: Option<&str>,
 ) -> Arc<ArcSwap<L7Router>> {
-    Arc::new(ArcSwap::from_pointee(
-        L7Router::new(
-            vec![],
-            pool,
-            timeout_ms,
-            1,
-            HashMap::new(),
-            None,
-            None,
-            3600,
-            backend_ca_cert,
-            health_path,
-            None,
-            &HashMap::new(),
-        )
-        .unwrap(),
-    ))
+    let ctx = RouterContext {
+        routes_cfg: vec![],
+        fallback: pool,
+        fallback_timeout_ms: timeout_ms,
+        fallback_max_attempt: 1,
+        fallback_headers: HashMap::new(),
+        rate_limit_cfg: None,
+        secret: None,
+        interval_health: 3600,
+        backend_ca_cert: backend_ca_cert,
+        health_path: health_path,
+        circuit_breaker_cfg: None,
+        error_page_paths: &HashMap::new(),
+    };
+    Arc::new(ArcSwap::from_pointee(L7Router::new(ctx).unwrap()))
 }
 
 async fn spawn_proxy(

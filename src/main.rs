@@ -4,7 +4,7 @@ mod metrics_endpoint;
 mod proxy;
 mod telemetry;
 
-use crate::lb::health;
+use crate::{lb::health, proxy::proxy_l7::router::RouterContext};
 use anyhow::Result;
 use arc_swap::ArcSwap;
 use config::Config;
@@ -225,20 +225,23 @@ fn build_router(l7: &config::l7::L7Config, secret: Option<String>) -> Result<Arc
         l7.balance,
         l7.circuit_breaker.as_ref().map(|config| config.settings()),
     ));
-    Ok(Arc::new(L7Router::new(
-        l7.routes.clone(),
-        fallback,
-        l7.timeout_ms,
-        l7.max_attempt,
-        l7.headers.values.clone(),
-        l7.rate_limit.clone(),
-        secret,
-        l7.interval_health,
-        l7.backend_ca_cert.as_deref(),
-        &l7.health_path,
-        l7.circuit_breaker.clone(),
-        &l7.error_pages,
-    )?))
+
+    let ctx = RouterContext {
+        routes_cfg: l7.routes.clone(),
+        fallback: fallback,
+        fallback_timeout_ms: l7.timeout_ms,
+        fallback_max_attempt: l7.max_attempt,
+        fallback_headers: l7.headers.values.clone(),
+        rate_limit_cfg: l7.rate_limit.clone(),
+        secret: secret,
+        interval_health: l7.interval_health,
+        backend_ca_cert: l7.backend_ca_cert.as_deref(),
+        health_path: &l7.health_path,
+        circuit_breaker_cfg: l7.circuit_breaker.clone(),
+        error_page_paths: &l7.error_pages,
+    };
+
+    Ok(Arc::new(L7Router::new(ctx)?))
 }
 
 #[cfg(test)]
