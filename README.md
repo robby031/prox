@@ -23,6 +23,8 @@ Proxy TCP level 4. Meneruskan koneksi mentah ke backend tanpa membaca HTTP.
 ## `[config.l7]`
 
 Proxy HTTP level 7 dengan routing, retry, rate limit, dan TLS opsional.
+Listener HTTPS menerima HTTP/2 melalui ALPN dan tetap menerima HTTP/1.1.
+Listener tanpa TLS memakai HTTP/1.1.
 
 | Field                           | Default       | Keterangan                                                                                                               |
 | :------------------------------ | :------------ | :----------------------------------------------------------------------------------------------------------------------- |
@@ -119,7 +121,8 @@ Semua metode dibalas `308 Permanent Redirect`. Header `Location` memakai host da
 
 ## `[config.l7.headers]`
 
-Pasangan `nama = "nilai"` yang ditambah ke semua request ke pool fallback (menimpa header klien kalau namanya sama). `header_read_timeout_sec` mengatur batas baca header request (default `10` detik, harus lebih dari `0`) dan nggak diteruskan ke backend.
+Pasangan `nama = "nilai"` yang ditambah ke semua request ke pool fallback (menimpa header klien kalau namanya sama).
+`header_read_timeout_sec` mengatur batas baca header request HTTP/1.1 (default `10` detik, harus lebih dari `0`) dan nggak diteruskan ke backend.
 
 Header yang dikelola otomatis oleh proxy (menimpa config/klien):
 

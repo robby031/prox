@@ -1,16 +1,18 @@
 use super::{L7Router, response, run};
+use crate::config::l7::tls::TlsConfig;
 use crate::lb::Balance;
 use crate::lb::round_robin::RoundRobin;
 use crate::proxy::proxy_l7::RunContext;
 use crate::proxy::proxy_l7::router::RouterContext;
 use arc_swap::ArcSwap;
-use http_body_util::{BodyExt, Empty};
+use http_body_util::{BodyExt, Empty, Full};
 use hyper::Request;
 use hyper::Response;
 use hyper::body::Bytes;
+use hyper::client::conn::http2;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioExecutor, TokioIo};
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -22,6 +24,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
+use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls;
 use tokio_util::sync::CancellationToken;
 
@@ -137,6 +140,169 @@ async fn stop_proxy(shutdown: CancellationToken, task: ProxyTask) {
         .unwrap()
         .unwrap()
         .unwrap();
+}
+
+#[tokio::test]
+async fn serves_http2_over_tls_and_keeps_http1_available() {
+    let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend_addr = backend.local_addr().unwrap();
+    let backend_task = tokio::spawn(async move {
+        loop {
+            let (stream, _) = backend.accept().await.unwrap();
+            tokio::spawn(async move {
+                let service = service_fn(|req: Request<hyper::body::Incoming>| async move {
+                    let host = req
+                        .headers()
+                        .get("x-forwarded-host")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("-");
+                    let proto = req
+                        .headers()
+                        .get("x-forwarded-proto")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("-");
+                    let body = format!("{}|{host}|{proto}", req.uri());
+                    Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(body))))
+                });
+                let _ = http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+    let pool = Arc::new(RoundRobin::new(
+        "test",
+        vec![backend_addr.to_string()],
+        1000,
+        Balance::RoundRobin,
+    ));
+    let identity = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let cert_path = dir.path().join("cert.pem");
+    let key_path = dir.path().join("key.pem");
+    std::fs::write(&cert_path, identity.cert.pem()).unwrap();
+    std::fs::write(&key_path, identity.signing_key.serialize_pem()).unwrap();
+    let tls = TlsConfig {
+        cert: cert_path.to_str().unwrap().into(),
+        key: key_path.to_str().unwrap().into(),
+        sni: HashMap::new(),
+        tls_handshake_timeout: 5,
+    };
+    let acceptor = super::tls::load_tls_acceptor(&tls).unwrap();
+    let proxy_addr = unused_addr().await;
+    let shutdown = CancellationToken::new();
+    let proxy_task = tokio::spawn({
+        let shutdown = shutdown.clone();
+        let router = router(pool, 1000, "/", None);
+        async move {
+            let listen_addr = proxy_addr.to_string();
+            run(RunContext {
+                listen_addr: &listen_addr,
+                router,
+                tls: Some((acceptor, 5)),
+                shutdown,
+                max_connections: 10,
+                header_read_timeout_sec: 10,
+                max_body_bytes: 1024,
+                graceful_shutdown_timeout_sec: 10,
+            })
+            .await
+        }
+    });
+
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(rustls::pki_types::CertificateDer::from(
+            identity.cert.der().to_vec(),
+        ))
+        .unwrap();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    let mut http1_config = config.clone();
+    http1_config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let connector = TlsConnector::from(Arc::new(config));
+    let stream = connect_when_ready(proxy_addr).await;
+    let tls_stream = connector
+        .connect("localhost".try_into().unwrap(), stream)
+        .await
+        .unwrap();
+    assert_eq!(
+        tls_stream.get_ref().1.alpn_protocol(),
+        Some(b"h2".as_slice())
+    );
+
+    let (mut sender, connection) = http2::handshake(TokioExecutor::new(), TokioIo::new(tls_stream))
+        .await
+        .unwrap();
+    let connection_task = tokio::spawn(connection);
+    for path in ["/hello?x=1", "/again"] {
+        let request = Request::builder()
+            .uri(format!("https://localhost:{}{path}", proxy_addr.port()))
+            .body(Full::new(Bytes::new()))
+            .unwrap();
+        let response = sender.send_request(request).await.unwrap();
+        assert_eq!(response.status(), hyper::StatusCode::OK);
+        assert_eq!(response.version(), hyper::Version::HTTP_2);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(
+            body,
+            format!("{path}|localhost:{}|https", proxy_addr.port())
+        );
+    }
+    let request = Request::builder()
+        .method("POST")
+        .uri(format!("https://localhost:{}/too-large", proxy_addr.port()))
+        .header(hyper::header::CONTENT_LENGTH, "1025")
+        .body(Full::new(Bytes::from(vec![0; 1025])))
+        .unwrap();
+    let response = sender.send_request(request).await.unwrap();
+    assert_eq!(response.status(), hyper::StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(!response.headers().contains_key(hyper::header::CONNECTION));
+    response.into_body().collect().await.unwrap();
+
+    let request = Request::builder()
+        .uri(format!(
+            "https://localhost:{}/after-error",
+            proxy_addr.port()
+        ))
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    assert_eq!(
+        sender.send_request(request).await.unwrap().status(),
+        hyper::StatusCode::OK
+    );
+    drop(sender);
+    connection_task.abort();
+
+    let connector = TlsConnector::from(Arc::new(http1_config));
+    let mut http1_stream = connector
+        .connect(
+            "localhost".try_into().unwrap(),
+            connect_when_ready(proxy_addr).await,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        http1_stream.get_ref().1.alpn_protocol(),
+        Some(b"http/1.1".as_slice())
+    );
+    http1_stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    assert!(
+        read_headers(&mut http1_stream)
+            .await
+            .starts_with("HTTP/1.1 200")
+    );
+    drop(http1_stream);
+    stop_proxy(shutdown, proxy_task).await;
+    backend_task.abort();
 }
 
 #[tokio::test]

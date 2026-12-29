@@ -13,13 +13,16 @@ pub use router::L7Router;
 mod tests;
 
 use crate::proxy::proxy_l7::handler::access_log;
+use crate::proxy::proxy_l7::headers::strip_hop_by_hop;
 use anyhow::{Context, Result};
 use arc_swap::ArcSwap;
-use hyper::header::{HeaderMap, HeaderName, HeaderValue};
-use hyper::server::conn::http1;
+use hyper::Version;
+use hyper::header::{HOST, HeaderMap, HeaderName, HeaderValue};
+use hyper::server::conn::{http1, http2};
 use hyper::service::service_fn;
-use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -107,12 +110,15 @@ pub async fn run(ctx: RunContext<'_>) -> Result<()> {
                     )
                     .await
                     {
-                        Ok(Ok(s)) => serve_conn(s, ctx_conn).await,
+                        Ok(Ok(s)) => {
+                            let is_h2 = s.get_ref().1.alpn_protocol() == Some(b"h2");
+                            serve_conn(s, ctx_conn, is_h2).await
+                        }
                         Ok(Err(e)) => tracing::warn!("TLS handshake failed: {e}"),
                         Err(_) => tracing::warn!("TLS handshake timeout"),
                     }
                 }
-                None => serve_conn(stream, ctx_conn).await,
+                None => serve_conn(stream, ctx_conn, false).await,
             }
         });
     }
@@ -131,33 +137,61 @@ pub async fn run(ctx: RunContext<'_>) -> Result<()> {
     Ok(())
 }
 
-async fn serve_conn<S>(stream: S, ctx: ServerContext)
+async fn serve_conn<S>(stream: S, ctx: ServerContext, is_h2: bool)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let service = service_fn(move |req| {
-        access_log(
-            ctx.router.load_full(),
-            req,
-            ctx.ip,
-            ctx.proto,
-            ctx.max_body_bytes,
-            Arc::clone(&ctx.permit),
-            ctx.tracker.clone(),
-        )
+    let service = service_fn(move |mut req| {
+        let is_h2 = req.version() == Version::HTTP_2;
+        if is_h2 {
+            let host = req
+                .uri()
+                .authority()
+                .and_then(|host| HeaderValue::from_str(host.as_str()).ok());
+            req.headers_mut().remove(HOST);
+            if let Some(host) = host {
+                req.headers_mut().insert(HOST, host);
+            }
+        }
+        let router = ctx.router.load_full();
+        let ip = ctx.ip;
+        let proto = ctx.proto;
+        let max_body_bytes = ctx.max_body_bytes;
+        let permit = Arc::clone(&ctx.permit);
+        let tracker = ctx.tracker.clone();
+        async move {
+            let mut response =
+                access_log(router, req, ip, proto, max_body_bytes, permit, tracker).await?;
+            if is_h2 {
+                strip_hop_by_hop(response.headers_mut());
+            }
+            Ok::<_, Infallible>(response)
+        }
     });
-    let conn = http1::Builder::new()
-        .timer(TokioTimer::new())
-        .header_read_timeout(Duration::from_secs(ctx.read_timeout))
-        .serve_connection(TokioIo::new(stream), service)
-        .with_upgrades();
-    tokio::pin!(conn);
-
-    let result = tokio::select! {
-        res = conn.as_mut() => res,
-        _ = ctx.shutdown.cancelled() => {
-            conn.as_mut().graceful_shutdown();
-            conn.as_mut().await
+    let result = if is_h2 {
+        let conn = http2::Builder::new(TokioExecutor::new())
+            .serve_connection(TokioIo::new(stream), service);
+        tokio::pin!(conn);
+        tokio::select! {
+            res = conn.as_mut() => res,
+            _ = ctx.shutdown.cancelled() => {
+                conn.as_mut().graceful_shutdown();
+                conn.as_mut().await
+            }
+        }
+    } else {
+        let conn = http1::Builder::new()
+            .timer(TokioTimer::new())
+            .header_read_timeout(Duration::from_secs(ctx.read_timeout))
+            .serve_connection(TokioIo::new(stream), service)
+            .with_upgrades();
+        tokio::pin!(conn);
+        tokio::select! {
+            res = conn.as_mut() => res,
+            _ = ctx.shutdown.cancelled() => {
+                conn.as_mut().graceful_shutdown();
+                conn.as_mut().await
+            }
         }
     };
     if let Err(err) = result {

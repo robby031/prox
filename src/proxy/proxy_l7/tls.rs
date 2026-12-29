@@ -42,7 +42,7 @@ pub fn load_tls_acceptor(tls: &TlsConfig) -> Result<TlsAcceptor> {
         .with_safe_default_protocol_versions()?
         .with_no_client_auth();
     let (certs, key) = load_cert_key(&tls.cert, &tls.key)?;
-    let config = if tls.sni.is_empty() {
+    let mut config = if tls.sni.is_empty() {
         builder.with_single_cert(certs, key)?
     } else {
         let default = Arc::new(CertifiedKey::from_der(certs, key, &provider)?);
@@ -57,6 +57,7 @@ pub fn load_tls_acceptor(tls: &TlsConfig) -> Result<TlsAcceptor> {
         }
         builder.with_cert_resolver(Arc::new(SniResolver { default, named }))
     };
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(TlsAcceptor::from(Arc::new(config)))
 }
 
