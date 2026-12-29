@@ -1,4 +1,3 @@
-use crate::config::default::default_header_read_timeout_sec;
 use serde::Deserialize;
 use std::collections::HashMap;
 
@@ -8,6 +7,10 @@ pub struct HeadersConfig {
     pub header_read_timeout_sec: u64,
     #[serde(flatten)]
     pub values: HashMap<String, String>,
+}
+
+pub fn default_header_read_timeout_sec() -> u64 {
+    10
 }
 
 impl Default for HeadersConfig {

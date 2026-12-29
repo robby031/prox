@@ -1,3 +1,4 @@
+mod access_log;
 mod errors;
 mod handler;
 mod headers;
@@ -12,7 +13,7 @@ pub use router::L7Router;
 #[cfg(test)]
 mod tests;
 
-use crate::proxy::proxy_l7::handler::access_log;
+use crate::proxy::proxy_l7::access_log::access_log;
 use crate::proxy::proxy_l7::headers::strip_hop_by_hop;
 use anyhow::{Context, Result};
 use arc_swap::ArcSwap;

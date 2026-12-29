@@ -1,4 +1,3 @@
-use crate::config::default::default_handshake_timeout;
 use serde::Deserialize;
 use std::collections::HashMap;
 
@@ -10,6 +9,10 @@ pub struct TlsConfig {
     pub sni: HashMap<String, TlsCertificateConfig>,
     #[serde(default = "default_handshake_timeout")]
     pub tls_handshake_timeout: u64,
+}
+
+pub fn default_handshake_timeout() -> u64 {
+    5
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]

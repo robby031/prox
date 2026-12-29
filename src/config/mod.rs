@@ -1,4 +1,3 @@
-pub mod default;
 pub mod l4;
 pub mod l7;
 pub mod metrics;
@@ -11,6 +10,18 @@ use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
+
+pub fn default_graceful_shutdown_timeout_sec() -> u64 {
+    10
+}
+
+pub fn default_timeout_ms() -> u64 {
+    2000
+}
+
+pub fn default_interval_sec() -> u64 {
+    5
+}
 
 pub fn validate_backend_weights(
     backends: &[String],

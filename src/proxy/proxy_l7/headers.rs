@@ -53,9 +53,8 @@ pub struct HeaderContext<'a> {
 pub fn resolve_request_id(headers: &HeaderMap) -> HeaderValue {
     headers
         .get(X_REQUEST_ID)
-        .filter(|value| {
-            value
-                .to_str()
+        .filter(|v| {
+            v.to_str()
                 .is_ok_and(|id| !id.trim().is_empty() && id.len() <= 128)
         })
         .cloned()

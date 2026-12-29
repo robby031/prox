@@ -1,5 +1,6 @@
 use crate::lb::round_robin::RoundRobin;
 use crate::proxy::proxy_l7::response::{HttpClient, ReqBody};
+use crate::proxy::utils::normalize::normalize_url;
 use http_body_util::{BodyExt, Empty};
 use hyper::body::Bytes;
 use hyper::{Method, Request, StatusCode, Uri};
@@ -13,24 +14,20 @@ pub fn spawn(
     client: HttpClient,
     interval_health: u64,
     path: String,
-    request_timeout: Duration,
+    timeout: Duration,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(interval_health));
         loop {
             tick.tick().await;
-            check(&lb, &client, &path, request_timeout).await;
+            check(&lb, &client, &path, timeout).await;
         }
     })
 }
 
-async fn check(lb: &RoundRobin, client: &HttpClient, path: &str, request_timeout: Duration) {
+async fn check(lb: &RoundRobin, client: &HttpClient, path: &str, req_timeout: Duration) {
     lb.check_with(|addr| {
-        let url = if addr.starts_with("http://") || addr.starts_with("https://") {
-            format!("{addr}{path}")
-        } else {
-            format!("http://{addr}{path}")
-        };
+        let url = normalize_url(&path, addr);
         let client = client.clone();
         async move {
             let Ok(uri) = url.parse::<Uri>() else {
@@ -45,7 +42,7 @@ async fn check(lb: &RoundRobin, client: &HttpClient, path: &str, request_timeout
                 .body(body)
                 .expect("validated health path and backend");
             matches!(
-                timeout(request_timeout, client.request(request)).await,
+                timeout(req_timeout, client.request(request)).await,
                 Ok(Ok(response)) if response.status() == StatusCode::OK
             )
         }

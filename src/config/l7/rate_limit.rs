@@ -1,4 +1,3 @@
-use crate::config::default::default_interval_clean_up;
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 
@@ -8,6 +7,10 @@ pub struct RateLimitConfig {
     pub burst: u32,
     #[serde(default = "default_interval_clean_up")]
     pub interval_clean_up: u64,
+}
+
+pub fn default_interval_clean_up() -> u64 {
+    60
 }
 
 impl RateLimitConfig {

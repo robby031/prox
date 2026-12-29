@@ -1,14 +1,13 @@
 use crate::proxy::proxy_l7::L7Router;
 use crate::proxy::proxy_l7::errors::ProxError;
-use crate::proxy::proxy_l7::headers::{
-    HeaderContext, build_headers, resolve_request_id, strip_hop_by_hop,
-};
+use crate::proxy::proxy_l7::headers::{HeaderContext, build_headers, strip_hop_by_hop};
 use crate::proxy::proxy_l7::response::{ReqBody, RespBody, tracked_body};
+use crate::proxy::utils::normalize::normalize_url;
 
 use anyhow::Result;
 use http_body_util::{BodyExt, Empty, LengthLimitError, Limited};
 use hyper::body::{Body as _, Bytes, Incoming};
-use hyper::header::{CONNECTION, CONTENT_LENGTH, HeaderName, HeaderValue, RETRY_AFTER, UPGRADE};
+use hyper::header::{CONNECTION, CONTENT_LENGTH, HeaderName, HeaderValue, UPGRADE};
 use hyper::{Method, Request, Response, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
 use std::convert::Infallible;
@@ -20,7 +19,7 @@ use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 
 #[derive(Clone)]
-struct Backend(String);
+pub struct Backend(pub String);
 
 const WS_CONNECTION_UPGRADE: HeaderValue = HeaderValue::from_static("upgrade");
 const WS_UPGRADE_PROTOCOL: HeaderValue = HeaderValue::from_static("websocket");
@@ -28,86 +27,12 @@ const X_PROXY: HeaderName = HeaderName::from_static("x-proxy");
 const X_PROXY_VALUE: HeaderValue = HeaderValue::from_static("prox");
 const CONNECTION_CLOSE: HeaderValue = HeaderValue::from_static("close");
 
-pub async fn access_log(
+pub async fn handle_request(
     router: Arc<L7Router>,
     req: Request<Incoming>,
     client_ip: std::net::IpAddr,
     proto: &'static str,
-    max_body_bytes: usize,
-    permit: Arc<OwnedSemaphorePermit>,
-    tracker: TaskTracker,
-) -> Result<Response<RespBody>, Infallible> {
-    let start = std::time::Instant::now();
-    let method = req.method().clone();
-    let request_id = resolve_request_id(req.headers());
-    let path = req.uri().path().to_string();
-    let pool = router
-        .select_pool(&path, req.headers())
-        .0
-        .name()
-        .to_string();
-    let response_headers = router.response_headers(&path, req.headers());
-
-    let mut res = if !router.allows_ip(&path, req.headers(), client_ip) {
-        router.error_pages.respond(ProxError::IpAccessDenied)
-    } else {
-        match router.check_rate_limit(&path, req.headers(), client_ip) {
-            Ok(()) => {
-                handle_request(
-                    Arc::clone(&router),
-                    req,
-                    client_ip,
-                    proto,
-                    &request_id,
-                    max_body_bytes,
-                    permit,
-                    tracker,
-                )
-                .await?
-            }
-            Err(seconds) => {
-                let mut response = router.error_pages.respond(ProxError::RateLimitExceeded);
-                response
-                    .headers_mut()
-                    .insert(RETRY_AFTER, HeaderValue::from(seconds));
-                response
-            }
-        }
-    };
-
-    if let Some(response_headers) = response_headers {
-        for (name, value) in response_headers {
-            res.headers_mut().insert(name.clone(), value.clone());
-        }
-    }
-
-    metrics::counter!("prox_http_requests_total", "pool" => pool.clone(), "status" => res.status().as_u16().to_string()).increment(1);
-    metrics::histogram!("prox_http_request_duration_seconds", "pool" => pool.clone())
-        .record(start.elapsed().as_secs_f64());
-
-    let backend = res
-        .extensions()
-        .get::<Backend>()
-        .map_or("-", |b| b.0.as_str());
-    tracing::info!(
-        client = %client_ip,
-        request_id = request_id.to_str().unwrap_or("-"),
-        %method,
-        path,
-        pool,
-        backend,
-        status = res.status().as_u16(),
-        ms = start.elapsed().as_millis() as u64,
-    );
-    Ok(res)
-}
-
-async fn handle_request(
-    router: Arc<L7Router>,
-    req: Request<Incoming>,
-    client_ip: std::net::IpAddr,
-    proto: &'static str,
-    request_id: &HeaderValue,
+    req_id: &HeaderValue,
     max_body_bytes: usize,
     permit: Arc<OwnedSemaphorePermit>,
     tracker: TaskTracker,
@@ -162,12 +87,8 @@ async fn handle_request(
             response.headers_mut().insert(CONNECTION, CONNECTION_CLOSE);
             return Ok(response);
         };
-        let backend_url = if addr.starts_with("http://") || addr.starts_with("https://") {
-            format!("{addr}{path_query}")
-        } else {
-            format!("http://{addr}{path_query}")
-        };
-        let Ok(uri) = backend_url.parse::<Uri>() else {
+        let url = normalize_url(&path_query, addr);
+        let Ok(uri) = url.parse::<Uri>() else {
             return Ok(router.error_pages.respond(ProxError::InvalidBackendAddress));
         };
         let Some(authority) = uri
@@ -184,7 +105,7 @@ async fn handle_request(
             path_query: &path_query,
             stripped_prefix,
             secret: router.secret.as_deref(),
-            request_id,
+            request_id: req_id,
         };
 
         let out_body = body.take().unwrap_or_else(|| {

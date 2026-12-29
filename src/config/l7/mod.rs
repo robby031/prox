@@ -5,10 +5,6 @@ pub mod rate_limit;
 pub mod route;
 pub(crate) mod tls;
 
-use crate::config::default::{
-    default_graceful_shutdown_timeout_sec, default_health_path, default_interval_sec,
-    default_max_attempt, default_max_body_bytes, default_max_connections, default_timeout_ms,
-};
 use crate::config::l7::circuit_breaker::CircuitBreakerConfig;
 use crate::config::l7::headers::HeadersConfig;
 use crate::config::l7::http_redirect::HttpRedirectConfig;
@@ -32,7 +28,7 @@ pub struct L7Config {
     pub backend_weights: HashMap<String, u32>,
     #[serde(default)]
     pub balance: Balance,
-    #[serde(default = "default_timeout_ms")]
+    #[serde(default = "super::default_timeout_ms")]
     pub timeout_ms: u64,
     #[serde(default = "default_max_attempt")]
     pub max_attempt: usize,
@@ -51,12 +47,28 @@ pub struct L7Config {
     pub max_connections: usize,
     #[serde(default = "default_max_body_bytes")]
     pub max_body_bytes: usize,
-    #[serde(default = "default_interval_sec")]
+    #[serde(default = "super::default_interval_sec")]
     pub interval_health: u64,
     #[serde(default = "default_health_path")]
     pub health_path: String,
-    #[serde(default = "default_graceful_shutdown_timeout_sec")]
+    #[serde(default = "super::default_graceful_shutdown_timeout_sec")]
     pub graceful_shutdown_timeout_sec: u64,
+}
+
+pub fn default_max_connections() -> usize {
+    1024
+}
+
+pub fn default_max_body_bytes() -> usize {
+    10 * 1024 * 1024
+}
+
+pub fn default_health_path() -> String {
+    "/".to_string()
+}
+
+pub fn default_max_attempt() -> usize {
+    2
 }
 
 impl L7Config {

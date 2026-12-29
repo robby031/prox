@@ -1,6 +1,3 @@
-use crate::config::default::{
-    default_graceful_shutdown_timeout_sec, default_interval_sec, default_timeout_ms,
-};
 use crate::config::validate_backend_weights;
 use crate::lb::Balance;
 use anyhow::{Result, ensure};
@@ -17,11 +14,11 @@ pub struct L4Config {
     pub backend_weights: HashMap<String, u32>,
     #[serde(default)]
     pub balance: Balance,
-    #[serde(default = "default_timeout_ms")]
+    #[serde(default = "super::default_timeout_ms")]
     pub timeout_ms: u64,
-    #[serde(default = "default_interval_sec")]
+    #[serde(default = "super::default_interval_sec")]
     pub interval_health: u64,
-    #[serde(default = "default_graceful_shutdown_timeout_sec")]
+    #[serde(default = "super::default_graceful_shutdown_timeout_sec")]
     pub graceful_shutdown_timeout_sec: u64,
 }
 

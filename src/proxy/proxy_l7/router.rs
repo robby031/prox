@@ -128,8 +128,8 @@ impl L7Router {
                 .then_with(|| b.prefix.len().cmp(&a.prefix.len()))
         });
 
-        let fallback_timeout = Duration::from_millis(ctx.fallback_timeout_ms);
-        let fallback_headers = parse_headers(&ctx.fallback_headers)?;
+        let timeout = Duration::from_millis(ctx.fallback_timeout_ms);
+        let headers = parse_headers(&ctx.fallback_headers)?;
         let client = build_client(ctx.backend_ca_cert)?;
         let error_pages = ErrorPages::load(ctx.error_page_paths)?;
         let rate_limit = ctx.rate_limit_cfg.map(RateLimit::new);
@@ -138,7 +138,7 @@ impl L7Router {
             client.clone(),
             ctx.interval_health,
             ctx.health_path.to_string(),
-            fallback_timeout,
+            timeout,
         )];
         health_tasks.extend(routes.iter().map(|r| {
             health::spawn(
@@ -153,9 +153,9 @@ impl L7Router {
         Ok(Self {
             routes,
             fallback: ctx.fallback,
-            fallback_timeout,
+            fallback_timeout: timeout,
             fallback_max_attempt: ctx.fallback_max_attempt,
-            fallback_headers,
+            fallback_headers: headers,
             secret: ctx.secret,
             client,
             error_pages,

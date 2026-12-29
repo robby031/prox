@@ -1,4 +1,3 @@
-use crate::config::default::{default_max_attempt, default_timeout_ms};
 use crate::config::l7::circuit_breaker::CircuitBreakerConfig;
 use crate::config::l7::rate_limit::RateLimitConfig;
 use crate::config::l7::{validate_backend, validate_health_path};
@@ -23,9 +22,9 @@ pub struct RouteConfig {
     pub backend_weights: HashMap<String, u32>,
     #[serde(default)]
     pub balance: Balance,
-    #[serde(default = "default_timeout_ms")]
+    #[serde(default = "crate::config::default_timeout_ms")]
     pub timeout_ms: u64,
-    #[serde(default = "default_max_attempt")]
+    #[serde(default = "super::default_max_attempt")]
     pub max_attempt: usize,
     #[serde(default)]
     pub headers: HashMap<String, String>,
