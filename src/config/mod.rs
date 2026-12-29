@@ -1,11 +1,34 @@
-pub mod config_l4;
-pub mod config_l7;
+pub mod default;
+pub mod l4;
+pub mod l7;
+pub mod metrics;
 
+use crate::config::metrics::MetricsConfig;
 use anyhow::{Context, Result, ensure};
-use config_l4::L4Config;
-use config_l7::L7Config;
+use l4::L4Config;
+use l7::L7Config;
 use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
 use std::fs;
+
+pub fn validate_backend_weights(
+    backends: &[String],
+    backups: &[String],
+    weights: &HashMap<String, u32>,
+) -> Result<()> {
+    let mut addresses = HashSet::new();
+    for address in backends.iter().chain(backups) {
+        ensure!(addresses.insert(address), "duplicate backend: {address}");
+    }
+    for (address, weight) in weights {
+        ensure!(
+            addresses.contains(address),
+            "weight refers to unknown backend: {address}"
+        );
+        ensure!(*weight > 0, "backend weight must be > 0: {address}");
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
@@ -16,10 +39,8 @@ pub struct Config {
 pub struct ConfigSections {
     pub l4: Option<L4Config>,
     pub l7: Option<L7Config>,
-}
-
-fn default_timeout_ms() -> u64 {
-    2000
+    #[serde(default)]
+    pub metrics: MetricsConfig,
 }
 
 impl Config {
@@ -28,7 +49,7 @@ impl Config {
             .with_context(|| format!("failed to read config file: {path}"))?;
         let config: Config = toml::from_str(&txt).context("invalid config.toml format")?;
 
-        let ConfigSections { l4, l7 } = &config.config;
+        let ConfigSections { l4, l7, metrics } = &config.config;
         ensure!(
             l4.is_some() || l7.is_some(),
             "fill [config.l4] and/or [config.l7]"
@@ -41,6 +62,11 @@ impl Config {
         if let Some(l7) = l7 {
             l7.validate()?;
         }
+
+        metrics
+            .listen_addr
+            .parse::<std::net::SocketAddr>()
+            .context("invalid config.metrics.listen_addr")?;
 
         Ok(config)
     }

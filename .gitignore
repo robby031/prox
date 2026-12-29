@@ -1,3 +1,9 @@
 /target
 .DS_STORE
-rusak.py
+/tester
+*.pem
+docker-compose.yml
+config.docker.toml
+Dockerfile
+
+config.toml
