@@ -107,7 +107,7 @@ Header yang dikelola otomatis oleh proxy (menimpa config/klien):
 | `host`               | Diganti alamat backend tujuan.                                        |
 | `x-forwarded-host`   | Diisi `Host` asli dari klien.                                         |
 | `x-forwarded-for`    | Ditambah IP klien.                                                    |
-| `x-forwarded-proto`  | `http` atau `https` sesuai koneksi ke listener (menimpa config).      |
+| `x-forwarded-proto`  | Diisi `http` atau `https` sesuai koneksi ke listener.                 |
 | `x-forwarded-prefix` | Diisi `prefix` route kalau `strip_prefix = true`, selain itu dihapus. |
 | `x-proxy-timestamp`  | Dihapus dari klien.                                                   |
 | `x-proxy-signature`  | Dihapus dari klien.                                                   |

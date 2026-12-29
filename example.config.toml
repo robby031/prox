@@ -52,8 +52,6 @@ key = "key.pem"
 # tls_handshake_timeout = 5
 
 [config.l7.headers]
-# x-forwarded-proto http/https
-x-forwarded-proto = "http"
 # Opsional; header_read_timeout_sec default 10 sec
 # header_read_timeout_sec = 10
 
