@@ -39,16 +39,16 @@ pub fn strip_hop_by_hop(headers: &mut HeaderMap) {
     }
 }
 
-pub fn build_headers(
-    parts: &Parts,
-    extra: &HeaderMap,
-    addr: &str,
-    client_ip: std::net::IpAddr,
-    proto: &'static str,
-    path_query: &str,
-    stripped_prefix: Option<&str>,
-    secret: Option<&str>,
-) -> HeaderMap {
+pub struct HeaderContext<'a> {
+    pub addr: &'a str,
+    pub client_ip: std::net::IpAddr,
+    pub proto: &'static str,
+    pub path_query: &'a str,
+    pub stripped_prefix: Option<&'a str>,
+    pub secret: Option<&'a str>,
+}
+
+pub fn build_headers(parts: &Parts, extra: &HeaderMap, ctx: &HeaderContext<'_>) -> HeaderMap {
     let mut headers = parts.headers.clone();
     let original_host = parts.headers.get(hyper::header::HOST).cloned();
     strip_hop_by_hop(&mut headers);
@@ -56,7 +56,7 @@ pub fn build_headers(
     for (name, value) in extra {
         headers.insert(name.clone(), value.clone());
     }
-    if let Ok(host) = HeaderValue::from_str(addr) {
+    if let Ok(host) = HeaderValue::from_str(ctx.addr) {
         headers.insert(hyper::header::HOST, host);
     }
     headers.remove(X_FORWARDED_HOST);
@@ -64,23 +64,26 @@ pub fn build_headers(
         headers.insert(X_FORWARDED_HOST, host);
     }
     headers.remove(X_FORWARDED_PREFIX);
-    if let Some(prefix) = stripped_prefix.and_then(|prefix| HeaderValue::from_str(prefix).ok()) {
+    if let Some(prefix) = ctx
+        .stripped_prefix
+        .and_then(|prefix| HeaderValue::from_str(prefix).ok())
+    {
         headers.insert(X_FORWARDED_PREFIX, prefix);
     }
-    if let Ok(ip) = HeaderValue::from_str(&client_ip.to_string()) {
+    if let Ok(ip) = HeaderValue::from_str(&ctx.client_ip.to_string()) {
         headers.append(X_FORWARDED_FOR, ip);
     }
-    headers.insert(X_FORWARDED_PROTO, HeaderValue::from_static(proto));
+    headers.insert(X_FORWARDED_PROTO, HeaderValue::from_static(ctx.proto));
 
     // Buang kiriman client agar tidak bisa dipalsukan.
     headers.remove(X_PROXY_TIMESTAMP);
     headers.remove(X_PROXY_SIGNATURE);
 
-    if let Some(secret) = secret {
+    if let Some(secret) = ctx.secret {
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        let sig = sign(secret.as_bytes(), ts, parts.method.as_str(), path_query);
+        let sig = sign(secret.as_bytes(), ts, parts.method.as_str(), ctx.path_query);
 
         headers.insert(X_PROXY_TIMESTAMP, HeaderValue::from(ts));
         if let Ok(value) = HeaderValue::from_str(&sig) {
@@ -119,16 +122,17 @@ mod tests {
             .body(())
             .unwrap();
         let (parts, _) = request.into_parts();
-        let headers = build_headers(
-            &parts,
-            &HeaderMap::new(),
-            "127.0.0.1:3000",
-            "127.0.0.1".parse().unwrap(),
-            "http",
-            "/users?page=2",
-            Some("/api"),
-            Some("secret"),
-        );
+
+        let ctx = HeaderContext {
+            addr: "127.0.0.1:3000",
+            client_ip: "127.0.0.1".parse().unwrap(),
+            proto: "http",
+            path_query: "/users?page=2",
+            stripped_prefix: Some("/api"),
+            secret: Some("secret"),
+        };
+
+        let headers = build_headers(&parts, &HeaderMap::new(), &ctx);
         let timestamp: u64 = headers
             .get(X_PROXY_TIMESTAMP)
             .unwrap()
@@ -155,16 +159,16 @@ mod tests {
         assert_ne!(a, sign(b"s", 1, "GET", "/b"));
         assert_ne!(a, sign(b"lain", 1, "GET", "/a"));
 
-        let unstripped = build_headers(
-            &parts,
-            &HeaderMap::new(),
-            "127.0.0.1:3000",
-            "127.0.0.1".parse().unwrap(),
-            "http",
-            "/api/users?page=2",
-            None,
-            None,
-        );
+        let ctx = HeaderContext {
+            addr: "127.0.0.1:3000",
+            client_ip: "127.0.0.1".parse().unwrap(),
+            proto: "http",
+            path_query: "/users?page=2",
+            stripped_prefix: None,
+            secret: None,
+        };
+
+        let unstripped = build_headers(&parts, &HeaderMap::new(), &ctx);
         assert!(!unstripped.contains_key(X_FORWARDED_PREFIX));
     }
 }

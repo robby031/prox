@@ -1,5 +1,5 @@
 use crate::proxy::proxy_l7::L7Router;
-use crate::proxy::proxy_l7::headers::{build_headers, strip_hop_by_hop};
+use crate::proxy::proxy_l7::headers::{HeaderContext, build_headers, strip_hop_by_hop};
 use crate::proxy::proxy_l7::response::{ReqBody, RespBody, tracked_body};
 
 use anyhow::Result;
@@ -166,6 +166,15 @@ async fn handle_request(
                 .response(StatusCode::BAD_GATEWAY, "invalid backend address"));
         };
 
+        let ctx = HeaderContext {
+            addr: &authority,
+            client_ip: client_ip,
+            proto: proto,
+            path_query: &path_query,
+            stripped_prefix: stripped_prefix,
+            secret: router.secret.as_deref(),
+        };
+
         let out_body = body.take().unwrap_or_else(|| {
             Empty::<Bytes>::new()
                 .map_err(|never| match never {})
@@ -175,16 +184,7 @@ async fn handle_request(
         let mut out = Request::new(out_body);
         *out.method_mut() = parts.method.clone();
         *out.uri_mut() = uri;
-        *out.headers_mut() = build_headers(
-            &parts,
-            extra_headers,
-            &authority,
-            client_ip,
-            proto,
-            &path_query,
-            stripped_prefix,
-            router.secret.as_deref(),
-        );
+        *out.headers_mut() = build_headers(&parts, extra_headers, &ctx);
 
         if is_ws {
             out.headers_mut().insert(CONNECTION, WS_CONNECTION_UPGRADE);
