@@ -199,6 +199,22 @@ where
     }
 }
 
+pub(crate) fn validate_config_assets(l7: &crate::config::l7::L7Config) -> Result<()> {
+    parse_headers(&l7.headers.values)?;
+    for route in &l7.routes {
+        parse_headers(&route.headers)?;
+        parse_headers(&route.response_headers)?;
+    }
+    if let Some(tls) = &l7.tls {
+        tls::load_tls_acceptor(tls)?;
+    }
+    if let Some(ca) = &l7.backend_ca_cert {
+        response::build_client(Some(ca))?;
+    }
+    response::ErrorPages::load(&l7.error_pages)?;
+    Ok(())
+}
+
 fn parse_headers(raw: &HashMap<String, String>) -> Result<HeaderMap> {
     let mut map = HeaderMap::new();
     for (k, v) in raw {

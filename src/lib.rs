@@ -1,3 +1,4 @@
+mod cli;
 mod config;
 mod http_redirect;
 mod lb;
@@ -5,6 +6,7 @@ mod metrics_endpoint;
 mod proxy;
 pub mod telemetry;
 
+pub use cli::Cli;
 pub use config::{Config, ConfigSections};
 
 use crate::{
@@ -15,11 +17,23 @@ use anyhow::Result;
 use arc_swap::ArcSwap;
 use lb::round_robin::RoundRobin;
 use proxy::proxy_l7::L7Router;
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::sync::CancellationToken;
 
-pub async fn run(cfg: ConfigSections) -> Result<()> {
+pub fn check(cfg: &ConfigSections) -> Result<()> {
+    if let Some(l4) = &cfg.l4 {
+        l4.validate()?;
+    }
+    if let Some(l7) = &cfg.l7 {
+        l7.validate()?;
+        proxy::proxy_l7::validate_config_assets(l7)?;
+    }
+    Ok(())
+}
+
+pub async fn run(cfg: ConfigSections, config_path: PathBuf) -> Result<()> {
     let metrics_handle = metrics_endpoint::init()?;
     let secret = std::env::var("PROX_SECRET").ok().filter(|s| !s.is_empty());
 
@@ -81,7 +95,7 @@ pub async fn run(cfg: ConfigSections) -> Result<()> {
                 }
             }
 
-            let updated = match Config::load("config.toml") {
+            let updated = match Config::load(&config_path) {
                 Ok(config) => config.config,
                 Err(err) => {
                     tracing::warn!("config reload failed: {err:#}");

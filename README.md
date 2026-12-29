@@ -1,6 +1,36 @@
-# Konfigurasi
+# prox
 
-File dibaca dari `config.toml` di direktori kerja. Minimal harus ada `[config.l4]` atau `[config.l7]`.
+## Penggunaan CLI
+
+```text
+Usage: prox [OPTIONS]
+
+Options:
+  -c, --config <PATH>  Path ke file konfigurasi [default: config.toml]
+      --check          Validasi konfigurasi beserta asset, lalu keluar
+  -h, --help           Tampilkan bantuan
+  -V, --version        Tampilkan versi
+```
+
+Contoh:
+
+```bash
+# Jalankan dengan config default (config.toml di direktori kerja)
+prox
+
+# Jalankan dengan file konfigurasi lain
+prox --config config.docker.toml
+prox -c /etc/prox/config.toml
+
+# Validasi konfigurasi tanpa membuka port atau menjalankan health check
+prox --check --config config.toml
+```
+
+`--check` memvalidasi isi TOML beserta file yang direferensikan: sertifikat & private key TLS (termasuk SNI), `backend_ca_cert`, `error_pages`, serta header global, header route, dan `response_headers`. Proses tidak membuka listener dan tidak menjalankan health check. Jika validasi gagal, program keluar dengan exit code bukan `0`.
+
+## Konfigurasi
+
+Secara default file dibaca dari `config.toml` di direktori kerja, atau dari path yang diberikan lewat `--config`. Minimal harus ada `[config.l4]` atau `[config.l7]`.
 
 ## `[config.l4]`
 
@@ -194,7 +224,7 @@ Env var opsional. Kalau terisi (nggak kosong), tiap request ke backend dikasih:
 
 ## Reload konfigurasi
 
-Kirim `SIGHUP` buat reload `config.toml`. Kalau invalid atau gagal validasi, config lama tetap dipakai.
+Kirim `SIGHUP` buat reload file konfigurasi yang dipakai saat start (path dari `--config`, default `config.toml`). Kalau invalid atau gagal validasi, config lama tetap dipakai.
 
 | Field                           | Hot reload (tanpa restart) | Butuh restart |
 | :------------------------------ | :------------------------: | :-----------: |
@@ -207,7 +237,7 @@ Kirim `SIGHUP` buat reload `config.toml`. Kalau invalid atau gagal validasi, con
 | `routes`                        |             ✓              |               |
 | `headers`                       |             ✓              |               |
 | `response_headers`              |             ✓              |               |
-| `allow_ips` / `deny_ips`         |             ✓              |               |
+| `allow_ips` / `deny_ips`        |             ✓              |               |
 | `rate_limit`                    |             ✓              |               |
 | `circuit_breaker`               |             ✓              |               |
 | `error_pages`                   |             ✓              |               |

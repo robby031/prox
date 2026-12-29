@@ -1,10 +1,17 @@
 use anyhow::Result;
-use prox::{Config, run, telemetry};
+use clap::Parser;
+use prox::{Cli, Config, check, run, telemetry};
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let cli = Cli::parse();
     let _log_guard = telemetry::init();
-    let cfg = Config::load("config.toml")?.config;
+    let cfg = Config::load(&cli.config)?.config;
 
-    run(cfg).await
+    if cli.check {
+        check(&cfg)?;
+        return Ok(());
+    }
+
+    run(cfg, cli.config).await
 }

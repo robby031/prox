@@ -10,6 +10,7 @@ use l7::L7Config;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::path::Path;
 
 pub fn validate_backend_weights(
     backends: &[String],
@@ -44,10 +45,11 @@ pub struct ConfigSections {
 }
 
 impl Config {
-    pub fn load(path: &str) -> Result<Self> {
+    pub fn load(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
         let txt = fs::read_to_string(path)
-            .with_context(|| format!("failed to read config file: {path}"))?;
-        let config: Config = toml::from_str(&txt).context("invalid config.toml format")?;
+            .with_context(|| format!("failed to read config file: {}", path.display()))?;
+        let config: Config = toml::from_str(&txt).context("invalid config format")?;
 
         let ConfigSections { l4, l7, metrics } = &config.config;
         ensure!(
