@@ -119,6 +119,7 @@ mod tests {
             .header(hyper::header::HOST, "API.Localhost:8080")
             .header(X_FORWARDED_HOST, "spoofed.localhost")
             .header(X_FORWARDED_PREFIX, "/spoofed")
+            .header(X_FORWARDED_PROTO, "https")
             .body(())
             .unwrap();
         let (parts, _) = request.into_parts();
@@ -132,7 +133,9 @@ mod tests {
             secret: Some("secret"),
         };
 
-        let headers = build_headers(&parts, &HeaderMap::new(), &ctx);
+        let mut extra = HeaderMap::new();
+        extra.insert(X_FORWARDED_PROTO, HeaderValue::from_static("https"));
+        let headers = build_headers(&parts, &extra, &ctx);
         let timestamp: u64 = headers
             .get(X_PROXY_TIMESTAMP)
             .unwrap()
@@ -145,6 +148,7 @@ mod tests {
         assert_eq!(headers.get(hyper::header::HOST).unwrap(), "127.0.0.1:3000");
         assert_eq!(headers.get(X_FORWARDED_HOST).unwrap(), "API.Localhost:8080");
         assert_eq!(headers.get(X_FORWARDED_PREFIX).unwrap(), "/api");
+        assert_eq!(headers.get(X_FORWARDED_PROTO).unwrap(), "http");
         assert_eq!(
             signature,
             sign(b"secret", timestamp, "GET", "/users?page=2")
