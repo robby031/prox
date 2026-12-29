@@ -103,11 +103,13 @@ impl<B: Body> Body for GuardedBody<B> {
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         let this = self.get_mut();
         let frame = this.inner.as_mut().poll_frame(cx);
-        if matches!(&frame, Poll::Ready(Some(Err(_)))) && this.record_error {
-            if let Some(guard) = &this.guard {
-                guard.record_failure();
-            }
+        if matches!(&frame, Poll::Ready(Some(Err(_))))
+            && this.record_error
+            && let Some(guard) = &this.guard
+        {
+            guard.record_failure();
         }
+
         if matches!(&frame, Poll::Ready(None))
             && let Some(guard) = &this.guard
             && guard.is_probe()
