@@ -168,10 +168,10 @@ async fn handle_request(
 
         let ctx = HeaderContext {
             addr: &authority,
-            client_ip: client_ip,
-            proto: proto,
+            client_ip,
+            proto,
             path_query: &path_query,
-            stripped_prefix: stripped_prefix,
+            stripped_prefix,
             secret: router.secret.as_deref(),
         };
 
