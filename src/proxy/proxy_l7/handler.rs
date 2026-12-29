@@ -101,7 +101,7 @@ async fn handle_request(
         .get(CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok())
-        .is_some_and(|length| length > max_body_bytes as u64)
+        .is_some_and(|l| l > max_body_bytes as u64)
     {
         return Ok(body_too_large_response(&router));
     }
@@ -137,7 +137,7 @@ async fn handle_request(
     let mut last_error = (StatusCode::BAD_GATEWAY, "upstream error");
     let path_query = forward_path_query(&parts.uri, stripped_prefix);
 
-    for attempt in 1..=max_attempts {
+    for att in 1..=max_attempts {
         let Some((addr, guard)) = lb.reserve_available() else {
             let mut response = router
                 .error_pages
@@ -238,13 +238,13 @@ async fn handle_request(
                     lb.mark_down(addr);
                 }
                 tracing::warn!(
-                    "L7 upstream error from {addr} (attempt {attempt}/{max_attempts}): {err}"
+                    "L7 upstream error from {addr} (attempt {att}/{max_attempts}): {err}"
                 );
                 last_error = (StatusCode::BAD_GATEWAY, "upstream error");
             }
             Err(_) => {
                 guard.record_failure();
-                tracing::warn!("L7 timeout from {addr} (attempt {attempt}/{max_attempts})");
+                tracing::warn!("L7 timeout from {addr} (attempt {att}/{max_attempts})");
                 last_error = (StatusCode::GATEWAY_TIMEOUT, "upstream timeout");
             }
         }

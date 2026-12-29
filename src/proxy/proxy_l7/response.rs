@@ -99,10 +99,10 @@ impl<B: Body> Body for GuardedBody<B> {
 
     fn poll_frame(
         self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
+        ctx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         let this = self.get_mut();
-        let frame = this.inner.as_mut().poll_frame(cx);
+        let frame = this.inner.as_mut().poll_frame(ctx);
         if matches!(&frame, Poll::Ready(Some(Err(_))))
             && this.record_error
             && let Some(guard) = &this.guard

@@ -62,10 +62,15 @@ impl L7Router {
             .into_iter()
             .map(|r| {
                 let headers = parse_headers(&r.headers)?;
+                let rate_limit = r
+                    .rate_limit
+                    .or_else(|| ctx.rate_limit_cfg.clone())
+                    .map(RateLimit::new);
+                let health_path = r.health_path.unwrap_or_else(|| ctx.health_path.to_string());
                 let host = r
                     .host
-                    .map(|host| host.trim().to_ascii_lowercase())
-                    .filter(|host| !host.is_empty());
+                    .map(|h| h.trim().to_ascii_lowercase())
+                    .filter(|h| !h.is_empty());
                 let name = host
                     .as_ref()
                     .map_or_else(|| r.prefix.clone(), |host| format!("{host}{}", r.prefix));
@@ -86,11 +91,8 @@ impl L7Router {
 
                 Ok(RoutePool {
                     headers,
-                    rate_limit: r
-                        .rate_limit
-                        .or_else(|| ctx.rate_limit_cfg.clone())
-                        .map(RateLimit::new),
-                    health_path: r.health_path.unwrap_or_else(|| ctx.health_path.to_string()),
+                    rate_limit,
+                    health_path,
                     lb,
                     prefix: r.prefix,
                     strip_prefix: r.strip_prefix,
@@ -120,13 +122,13 @@ impl L7Router {
             ctx.health_path.to_string(),
             fallback_timeout,
         )];
-        health_tasks.extend(routes.iter().map(|route| {
+        health_tasks.extend(routes.iter().map(|r| {
             health::spawn(
-                Arc::clone(&route.lb),
+                Arc::clone(&r.lb),
                 client.clone(),
                 ctx.interval_health,
-                route.health_path.clone(),
-                route.timeout,
+                r.health_path.clone(),
+                r.timeout,
             )
         }));
 
@@ -145,14 +147,14 @@ impl L7Router {
     }
 
     pub fn stop_tasks(&self) {
-        for task in &self.health_tasks {
-            task.abort();
+        for t in &self.health_tasks {
+            t.abort();
         }
         if let Some(rate_limit) = &self.rate_limit {
             rate_limit.stop();
         }
-        for route in &self.routes {
-            if let Some(rate_limit) = &route.rate_limit {
+        for r in &self.routes {
+            if let Some(rate_limit) = &r.rate_limit {
                 rate_limit.stop();
             }
         }
@@ -165,7 +167,7 @@ impl L7Router {
         ip: IpAddr,
     ) -> std::result::Result<(), u64> {
         self.find_route(path, headers)
-            .and_then(|route| route.rate_limit.as_ref())
+            .and_then(|r| r.rate_limit.as_ref())
             .or(self.rate_limit.as_ref())
             .map_or(Ok(()), |l| l.check(ip))
     }
@@ -175,13 +177,13 @@ impl L7Router {
         path: &str,
         headers: &HeaderMap,
     ) -> (&Arc<RoundRobin>, Duration, usize, &HeaderMap, Option<&str>) {
-        if let Some(route) = self.find_route(path, headers) {
+        if let Some(r) = self.find_route(path, headers) {
             return (
-                &route.lb,
-                route.timeout,
-                route.max_attempt,
-                &route.headers,
-                route.strip_prefix.then_some(route.prefix.as_str()),
+                &r.lb,
+                r.timeout,
+                r.max_attempt,
+                &r.headers,
+                r.strip_prefix.then_some(r.prefix.as_str()),
             );
         }
         (
@@ -196,24 +198,23 @@ impl L7Router {
     fn find_route(&self, path: &str, headers: &HeaderMap) -> Option<&RoutePool> {
         let host = headers
             .get(HOST)
-            .and_then(|value| value.to_str().ok())
+            .and_then(|v| v.to_str().ok())
             .map(host_name);
-        self.routes.iter().find(|route| {
-            route
-                .host
+        self.routes.iter().find(|r| {
+            r.host
                 .as_deref()
-                .is_none_or(|expected| host.is_some_and(|host| host.eq_ignore_ascii_case(expected)))
-                && prefix_matches(path, &route.prefix)
+                .is_none_or(|expected| host.is_some_and(|h| h.eq_ignore_ascii_case(expected)))
+                && prefix_matches(path, &r.prefix)
         })
     }
 }
 
-fn host_name(value: &str) -> &str {
-    let value = value.trim();
-    if value.starts_with('[') {
-        value.find(']').map_or(value, |end| &value[..=end])
+fn host_name(host_name: &str) -> &str {
+    let v = host_name.trim();
+    if v.starts_with('[') {
+        v.find(']').map_or(v, |end| &v[..=end])
     } else {
-        value.split_once(':').map_or(value, |(host, _)| host)
+        v.split_once(':').map_or(v, |(h, _)| h)
     }
 }
 
