@@ -1,4 +1,5 @@
 use crate::proxy::proxy_l7::L7Router;
+use crate::proxy::proxy_l7::errors::ProxError;
 use crate::proxy::proxy_l7::headers::{HeaderContext, build_headers, strip_hop_by_hop};
 use crate::proxy::proxy_l7::response::{ReqBody, RespBody, tracked_body};
 
@@ -21,8 +22,9 @@ struct Backend(String);
 
 const WS_CONNECTION_UPGRADE: HeaderValue = HeaderValue::from_static("upgrade");
 const WS_UPGRADE_PROTOCOL: HeaderValue = HeaderValue::from_static("websocket");
-const HEADER_PROX: HeaderValue = HeaderValue::from_static("prox");
 const X_PROXY: HeaderName = HeaderName::from_static("x-proxy");
+const X_PROXY_VALUE: HeaderValue = HeaderValue::from_static("prox");
+const CONNECTION_CLOSE: HeaderValue = HeaderValue::from_static("close");
 
 pub async fn access_log(
     router: Arc<L7Router>,
@@ -56,9 +58,7 @@ pub async fn access_log(
             .await?
         }
         Err(seconds) => {
-            let mut response = router
-                .error_pages
-                .response(StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded");
+            let mut response = router.error_pages.respond(ProxError::RateLimitExceeded);
             response
                 .headers_mut()
                 .insert(RETRY_AFTER, HeaderValue::from(seconds));
@@ -134,17 +134,15 @@ async fn handle_request(
         })
         .boxed();
     let mut body = Some(body);
-    let mut last_error = (StatusCode::BAD_GATEWAY, "upstream error");
+    let mut last_error = ProxError::UpstreamError;
     let path_query = forward_path_query(&parts.uri, stripped_prefix);
 
     for att in 1..=max_attempts {
         let Some((addr, guard)) = lb.reserve_available() else {
             let mut response = router
                 .error_pages
-                .response(StatusCode::SERVICE_UNAVAILABLE, "all backends cooling down");
-            response
-                .headers_mut()
-                .insert(CONNECTION, HeaderValue::from_static("close"));
+                .respond(ProxError::AllBackendsCollingDown);
+            response.headers_mut().insert(CONNECTION, CONNECTION_CLOSE);
             return Ok(response);
         };
         let backend_url = if addr.starts_with("http://") || addr.starts_with("https://") {
@@ -153,17 +151,13 @@ async fn handle_request(
             format!("http://{addr}{path_query}")
         };
         let Ok(uri) = backend_url.parse::<Uri>() else {
-            return Ok(router
-                .error_pages
-                .response(StatusCode::BAD_GATEWAY, "invalid backend address"));
+            return Ok(router.error_pages.respond(ProxError::InvalidBackendAddress));
         };
         let Some(authority) = uri
             .authority()
             .map(|authority| authority.as_str().to_string())
         else {
-            return Ok(router
-                .error_pages
-                .response(StatusCode::BAD_GATEWAY, "invalid backend address"));
+            return Ok(router.error_pages.respond(ProxError::InvalidBackendAddress));
         };
 
         let ctx = HeaderContext {
@@ -229,7 +223,7 @@ async fn handle_request(
                 }
                 strip_hop_by_hop(res.headers_mut());
                 res.extensions_mut().insert(Backend(addr.to_string()));
-                res.headers_mut().insert(X_PROXY, HEADER_PROX);
+                res.headers_mut().insert(X_PROXY, X_PROXY_VALUE);
                 return Ok(res.map(|b| tracked_body(b, guard, !server_error)));
             }
             Ok(Err(err)) => {
@@ -240,26 +234,22 @@ async fn handle_request(
                 tracing::warn!(
                     "L7 upstream error from {addr} (attempt {att}/{max_attempts}): {err}"
                 );
-                last_error = (StatusCode::BAD_GATEWAY, "upstream error");
+                last_error = ProxError::UpstreamError;
             }
             Err(_) => {
                 guard.record_failure();
                 tracing::warn!("L7 timeout from {addr} (attempt {att}/{max_attempts})");
-                last_error = (StatusCode::GATEWAY_TIMEOUT, "upstream timeout");
+                last_error = ProxError::UpstreamTimeout;
             }
         }
     }
 
-    Ok(router.error_pages.response(last_error.0, last_error.1))
+    Ok(router.error_pages.respond(last_error))
 }
 
 fn body_too_large_response(router: &L7Router) -> Response<RespBody> {
-    let mut response = router
-        .error_pages
-        .response(StatusCode::PAYLOAD_TOO_LARGE, "request body too large");
-    response
-        .headers_mut()
-        .insert(CONNECTION, HeaderValue::from_static("close"));
+    let mut response = router.error_pages.respond(ProxError::RequestBodyTooLarge);
+    response.headers_mut().insert(CONNECTION, CONNECTION_CLOSE);
     response
 }
 

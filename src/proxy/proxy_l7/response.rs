@@ -14,6 +14,7 @@ use std::task::{Context, Poll};
 use tokio_rustls::rustls;
 
 use crate::lb::round_robin::BackendGuard;
+use crate::proxy::proxy_l7::errors::ProxError;
 use crate::proxy::proxy_l7::tls::load_backend_ca;
 
 pub type RespBody = BoxBody<Bytes, hyper::Error>;
@@ -53,6 +54,10 @@ impl ErrorPages {
             .header("content-type", "text/html; charset=utf-8")
             .body(Full::new(body).map_err(|never| match never {}).boxed())
             .unwrap()
+    }
+
+    pub fn respond(&self, err: ProxError) -> Response<RespBody> {
+        self.response(err.status(), err.message())
     }
 }
 

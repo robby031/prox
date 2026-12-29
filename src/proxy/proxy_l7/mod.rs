@@ -1,3 +1,4 @@
+mod errors;
 mod handler;
 mod headers;
 mod health;
@@ -5,10 +6,11 @@ mod rate_limit;
 mod response;
 pub mod router;
 mod sign;
-#[cfg(test)]
-mod tests;
 pub mod tls;
 pub use router::L7Router;
+
+#[cfg(test)]
+mod tests;
 
 use crate::proxy::proxy_l7::handler::access_log;
 use anyhow::{Context, Result};
