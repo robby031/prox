@@ -11,6 +11,18 @@ services:
     networks:
       - net-internal
 
+  backend-backup-1:
+    image: traefik/whoami
+    hostname: backend-backup-1
+    networks:
+      - net-internal
+
+  backend-backup-2:
+    image: traefik/whoami
+    hostname: backend-backup-2
+    networks:
+      - net-internal
+
   api-backend:
     image: traefik/whoami
     hostname: api-backend
@@ -31,6 +43,8 @@ services:
     depends_on:
       - backend-1
       - backend-2
+      - backend-backup-1
+      - backend-backup-2
       - api-backend
     networks:
       - net-public
