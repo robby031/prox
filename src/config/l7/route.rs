@@ -27,6 +27,8 @@ pub struct RouteConfig {
     pub max_attempt: usize,
     #[serde(default)]
     pub headers: HashMap<String, String>,
+    #[serde(default)]
+    pub response_headers: HashMap<String, String>,
     pub rate_limit: Option<RateLimitConfig>,
     pub circuit_breaker: Option<CircuitBreakerConfig>,
     pub health_path: Option<String>,

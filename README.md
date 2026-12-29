@@ -81,11 +81,13 @@ Routing berdasarkan `host` dan `prefix`. Route dengan `host` dicek duluan, lalu 
 | `max_attempt`     | `2`           | Maksimal percobaan route (harus lebih dari `0`). Retry cuma untuk `GET`, `HEAD`, `OPTIONS` tanpa body.                                                         |
 | `strip_prefix`    | `false`       | Jika `true`, `prefix` dihapus sebelum ke backend (`/api/users` jadi `/users`, `/api` jadi `/`, query tetap ada) dan `x-forwarded-prefix` diisi nilai `prefix`. |
 | `headers`         | kosong        | Header tambahan route; nama yang sama menimpa header klien.                                                                                                    |
+| `response_headers` | kosong        | Header respons route; nama yang sama menimpa header dari backend/proxy.                                                                                        |
 | `rate_limit`      | ikut global   | Rate limit khusus route (pakai counter sendiri kalau diisi).                                                                                                   |
 | `circuit_breaker` | ikut L7       | Circuit breaker khusus pool route.                                                                                                                             |
 
 - Kalau nggak ada route yang cocok, request masuk ke pool `[config.l7]` tanpa ubah path.
 - `health_path` dikirim langsung ke backend tanpa kena `strip_prefix`.
+- `response_headers` berlaku untuk semua respons pada route yang cocok, termasuk error dari proxy dan backend. Contoh: `response_headers = { strict-transport-security = "max-age=31536000", access-control-allow-origin = "https://app.example.com" }`. Backend tetap menangani request preflight CORS (`OPTIONS`).
 
 ## `[config.l7.tls]`
 
@@ -196,6 +198,7 @@ Kirim `SIGHUP` buat reload `config.toml`. Kalau invalid atau gagal validasi, con
 | `max_attempt`                   |             ✓              |               |
 | `routes`                        |             ✓              |               |
 | `headers`                       |             ✓              |               |
+| `response_headers`              |             ✓              |               |
 | `rate_limit`                    |             ✓              |               |
 | `circuit_breaker`               |             ✓              |               |
 | `error_pages`                   |             ✓              |               |

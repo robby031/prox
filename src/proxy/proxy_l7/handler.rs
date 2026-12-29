@@ -43,11 +43,12 @@ pub async fn access_log(
         .0
         .name()
         .to_string();
+    let response_headers = router.response_headers(&path, req.headers());
 
-    let res = match router.check_rate_limit(&path, req.headers(), client_ip) {
+    let mut res = match router.check_rate_limit(&path, req.headers(), client_ip) {
         Ok(()) => {
             handle_request(
-                router,
+                Arc::clone(&router),
                 req,
                 client_ip,
                 proto,
@@ -65,6 +66,12 @@ pub async fn access_log(
             response
         }
     };
+
+    if let Some(response_headers) = response_headers {
+        for (name, value) in response_headers {
+            res.headers_mut().insert(name.clone(), value.clone());
+        }
+    }
 
     metrics::counter!("prox_http_requests_total", "pool" => pool.clone(), "status" => res.status().as_u16().to_string()).increment(1);
     metrics::histogram!("prox_http_request_duration_seconds", "pool" => pool.clone())

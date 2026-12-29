@@ -23,6 +23,7 @@ struct RoutePool {
     timeout: Duration,
     max_attempt: usize,
     headers: HeaderMap,
+    response_headers: HeaderMap,
     rate_limit: Option<RateLimit>,
     health_path: String,
 }
@@ -62,6 +63,7 @@ impl L7Router {
             .into_iter()
             .map(|r| {
                 let headers = parse_headers(&r.headers)?;
+                let response_headers = parse_headers(&r.response_headers)?;
                 let rate_limit = r
                     .rate_limit
                     .or_else(|| ctx.rate_limit_cfg.clone())
@@ -91,6 +93,7 @@ impl L7Router {
 
                 Ok(RoutePool {
                     headers,
+                    response_headers,
                     rate_limit,
                     health_path,
                     lb,
@@ -195,6 +198,10 @@ impl L7Router {
         )
     }
 
+    pub fn response_headers(&self, path: &str, headers: &HeaderMap) -> Option<&HeaderMap> {
+        self.find_route(path, headers).map(|r| &r.response_headers)
+    }
+
     fn find_route(&self, path: &str, headers: &HeaderMap) -> Option<&RoutePool> {
         let host = headers
             .get(HOST)
@@ -246,6 +253,7 @@ mod tests {
             timeout_ms: 100,
             max_attempt: 1,
             headers: HashMap::new(),
+            response_headers: HashMap::new(),
             rate_limit: None,
             health_path: None,
             circuit_breaker: None,

@@ -87,6 +87,8 @@ timeout_ms = 2000
 # health_path = "/ready"
 # max_attempt = 3
 headers = { x-env = "dev", x-service = "api" }
+# Opsional; menambah atau menimpa header respons route ini.
+# response_headers = { strict-transport-security = "max-age=31536000", access-control-allow-origin = "https://app.example.com" }
 # opsional; fallback ke [config.l7.rate_limit]
 # rate_limit = { requests_per_sec = 5, burst = 10, interval_clean_up = 60 }
 # Opsional; menimpa circuit breaker global untuk pool route ini.

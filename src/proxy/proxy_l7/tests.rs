@@ -1,4 +1,5 @@
 use super::{L7Router, response, run};
+use crate::config::l7::route::RouteConfig;
 use crate::config::l7::tls::TlsConfig;
 use crate::lb::Balance;
 use crate::lb::round_robin::RoundRobin;
@@ -140,6 +141,116 @@ async fn stop_proxy(shutdown: CancellationToken, task: ProxyTask) {
         .unwrap()
         .unwrap()
         .unwrap();
+}
+
+#[tokio::test]
+async fn route_response_headers_override_backend_and_cover_errors() {
+    let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend_addr = backend.local_addr().unwrap();
+    let backend_task = tokio::spawn(async move {
+        loop {
+            let (stream, _) = backend.accept().await.unwrap();
+            tokio::spawn(async move {
+                let service = service_fn(|req: Request<hyper::body::Incoming>| async move {
+                    let status = if req.uri().path() == "/api/fail" {
+                        hyper::StatusCode::INTERNAL_SERVER_ERROR
+                    } else {
+                        hyper::StatusCode::OK
+                    };
+                    Ok::<_, Infallible>(
+                        Response::builder()
+                            .status(status)
+                            .header("x-policy", "backend")
+                            .header(
+                                "access-control-allow-origin",
+                                "https://backend-one.example.com",
+                            )
+                            .header(
+                                "access-control-allow-origin",
+                                "https://backend-two.example.com",
+                            )
+                            .body(Full::new(Bytes::new()))
+                            .unwrap(),
+                    )
+                });
+                let _ = http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+
+    let route: RouteConfig = toml::from_str(&format!(
+        "prefix = '/api'\nbackends = ['{backend_addr}']\nresponse_headers = {{ x-policy = 'route', strict-transport-security = 'max-age=31536000', access-control-allow-origin = 'https://app.example.com' }}\nrate_limit = {{ requests_per_sec = 1, burst = 2 }}"
+    )).unwrap();
+    route.validate().unwrap();
+    let ctx = RouterContext {
+        routes_cfg: vec![route],
+        fallback: Arc::new(RoundRobin::new(
+            "fallback",
+            vec![backend_addr.to_string()],
+            1000,
+            Balance::RoundRobin,
+        )),
+        fallback_timeout_ms: 1000,
+        fallback_max_attempt: 1,
+        fallback_headers: HashMap::new(),
+        rate_limit_cfg: None,
+        secret: None,
+        interval_health: 3600,
+        backend_ca_cert: None,
+        health_path: "/",
+        circuit_breaker_cfg: None,
+        error_page_paths: &HashMap::new(),
+    };
+    let router = Arc::new(ArcSwap::from_pointee(L7Router::new(ctx).unwrap()));
+    let (addr, shutdown, task) = spawn_proxy(router, 10, 1024).await;
+
+    for (path, status) in [
+        ("/api/ok", "http/1.1 200"),
+        ("/api/fail", "http/1.1 500"),
+        ("/api/limited", "http/1.1 429"),
+    ] {
+        let response = send_request(
+            addr,
+            format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes(),
+        )
+        .await
+        .to_ascii_lowercase();
+        assert!(response.starts_with(status), "{response}");
+        assert!(response.contains("x-policy: route\r\n"), "{response}");
+        assert!(
+            response.contains("strict-transport-security: max-age=31536000\r\n"),
+            "{response}"
+        );
+        assert!(
+            response.contains("access-control-allow-origin: https://app.example.com\r\n"),
+            "{response}"
+        );
+        assert_eq!(
+            response.matches("access-control-allow-origin:").count(),
+            1,
+            "{response}"
+        );
+    }
+
+    let response = send_request(addr, b"GET /other HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .to_ascii_lowercase();
+    assert!(response.starts_with("http/1.1 200"), "{response}");
+    assert!(response.contains("x-policy: backend\r\n"), "{response}");
+    assert_eq!(
+        response.matches("access-control-allow-origin:").count(),
+        2,
+        "{response}"
+    );
+    assert!(
+        !response.contains("strict-transport-security"),
+        "{response}"
+    );
+
+    stop_proxy(shutdown, task).await;
+    backend_task.abort();
 }
 
 #[tokio::test]
