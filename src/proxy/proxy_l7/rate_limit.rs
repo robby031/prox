@@ -13,17 +13,17 @@ pub struct RateLimit {
 }
 
 impl RateLimit {
-    pub fn new(config: RateLimitConfig) -> Self {
-        let rate = NonZeroU32::new(config.requests_per_sec)
+    pub fn new(cfg: RateLimitConfig) -> Self {
+        let rate = NonZeroU32::new(cfg.requests_per_sec)
             .expect("rate limit config must be validated before construction");
-        let burst = NonZeroU32::new(config.burst)
+        let burst = NonZeroU32::new(cfg.burst)
             .expect("rate limit config must be validated before construction");
         let limiter = Arc::new(RateLimiter::keyed(
             Quota::per_second(rate).allow_burst(burst),
         ));
         let cleanup_limiter = Arc::clone(&limiter);
         let cleanup = tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_secs(config.interval_clean_up));
+            let mut tick = tokio::time::interval(Duration::from_secs(cfg.interval_clean_up));
             loop {
                 tick.tick().await;
                 cleanup_limiter.retain_recent();
