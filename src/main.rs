@@ -4,7 +4,10 @@ mod metrics_endpoint;
 mod proxy;
 mod telemetry;
 
-use crate::{lb::health, proxy::proxy_l7::router::RouterContext};
+use crate::{
+    lb::health,
+    proxy::proxy_l7::{RunContext, router::RouterContext},
+};
 use anyhow::Result;
 use arc_swap::ArcSwap;
 use config::Config;
@@ -194,17 +197,17 @@ async fn main() -> Result<()> {
 
     let l7 = async {
         if let (Some(l7), Some(router)) = (&cfg.l7, l7_router) {
-            proxy::proxy_l7::run(
-                &l7.listen_addr,
+            let ctx = RunContext {
+                listen_addr: &l7.listen_addr,
                 router,
                 tls,
-                shutdown.clone(),
-                l7.max_connections,
-                l7.headers.header_read_timeout_sec,
-                l7.max_body_bytes,
-                l7.graceful_shutdown_timeout_sec,
-            )
-            .await?;
+                shutdown: shutdown.clone(),
+                max_connections: l7.max_connections,
+                header_read_timeout_sec: l7.headers.header_read_timeout_sec,
+                max_body_bytes: l7.max_body_bytes,
+                graceful_shutdown_timeout_sec: l7.graceful_shutdown_timeout_sec,
+            };
+            proxy::proxy_l7::run(ctx).await?;
         }
         anyhow::Ok(())
     };
@@ -228,12 +231,12 @@ fn build_router(l7: &config::l7::L7Config, secret: Option<String>) -> Result<Arc
 
     let ctx = RouterContext {
         routes_cfg: l7.routes.clone(),
-        fallback: fallback,
+        fallback,
         fallback_timeout_ms: l7.timeout_ms,
         fallback_max_attempt: l7.max_attempt,
         fallback_headers: l7.headers.values.clone(),
         rate_limit_cfg: l7.rate_limit.clone(),
-        secret: secret,
+        secret,
         interval_health: l7.interval_health,
         backend_ca_cert: l7.backend_ca_cert.as_deref(),
         health_path: &l7.health_path,

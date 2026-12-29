@@ -166,8 +166,8 @@ impl L7Router {
     ) -> std::result::Result<(), u64> {
         self.find_route(path, headers)
             .and_then(|route| route.rate_limit.as_ref())
-            .or_else(|| self.rate_limit.as_ref())
-            .map_or(Ok(()), |limit| limit.check(ip))
+            .or(self.rate_limit.as_ref())
+            .map_or(Ok(()), |l| l.check(ip))
     }
 
     pub fn select_pool(

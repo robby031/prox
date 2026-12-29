@@ -1,6 +1,7 @@
 use super::{L7Router, response, run};
 use crate::lb::Balance;
 use crate::lb::round_robin::RoundRobin;
+use crate::proxy::proxy_l7::RunContext;
 use crate::proxy::proxy_l7::router::RouterContext;
 use arc_swap::ArcSwap;
 use http_body_util::{BodyExt, Empty};
@@ -105,17 +106,17 @@ async fn spawn_proxy(
         let shutdown = shutdown.clone();
         async move {
             let listen_addr = addr.to_string();
-            run(
-                &listen_addr,
+            let ctx = RunContext {
+                listen_addr: &listen_addr,
                 router,
-                None,
+                tls: None,
                 shutdown,
                 max_connections,
-                10,
+                header_read_timeout_sec: 10,
                 max_body_bytes,
-                10,
-            )
-            .await
+                graceful_shutdown_timeout_sec: 10,
+            };
+            run(ctx).await
         }
     });
     (addr, shutdown, task)

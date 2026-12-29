@@ -30,24 +30,37 @@ use tokio_util::task::TaskTracker;
 
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_secs(100);
 
-pub async fn run(
-    listen_addr: &str,
-    router: Arc<ArcSwap<L7Router>>,
-    tls: Option<(TlsAcceptor, u64)>,
-    shutdown: CancellationToken,
-    max_connections: usize,
-    header_read_timeout_sec: u64,
-    max_body_bytes: usize,
-    graceful_shutdown_timeout_sec: u64,
-) -> Result<()> {
-    let listener = TcpListener::bind(listen_addr).await?;
-    tracing::info!("L7 proxy listening on {listen_addr}");
+pub struct RunContext<'a> {
+    pub listen_addr: &'a str,
+    pub router: Arc<ArcSwap<L7Router>>,
+    pub tls: Option<(TlsAcceptor, u64)>,
+    pub shutdown: CancellationToken,
+    pub max_connections: usize,
+    pub header_read_timeout_sec: u64,
+    pub max_body_bytes: usize,
+    pub graceful_shutdown_timeout_sec: u64,
+}
+
+pub struct ServerContext {
+    pub router: Arc<ArcSwap<L7Router>>,
+    pub ip: std::net::IpAddr,
+    pub proto: &'static str,
+    pub shutdown: CancellationToken,
+    pub read_timeout: u64,
+    pub max_body_bytes: usize,
+    pub permit: Arc<OwnedSemaphorePermit>,
+    pub tracker: TaskTracker,
+}
+
+pub async fn run(ctx: RunContext<'_>) -> Result<()> {
+    let listener = TcpListener::bind(ctx.listen_addr).await?;
+    tracing::info!("L7 proxy listening on {}", ctx.listen_addr);
     let tracker = TaskTracker::new();
-    let limit = Arc::new(Semaphore::new(max_connections));
+    let limit = Arc::new(Semaphore::new(ctx.max_connections));
 
     loop {
         let (accepted, permit) = tokio::select! {
-            _ = shutdown.cancelled() => break,
+            _ = ctx.shutdown.cancelled() => break,
             res = async {
                 let permit = Arc::clone(&limit)
                     .acquire_owned()
@@ -66,14 +79,24 @@ pub async fn run(
             }
         };
 
-        let router = Arc::clone(&router);
-        let shutdown = shutdown.clone();
+        let router = Arc::clone(&ctx.router);
+        let shutdown = ctx.shutdown.clone();
         let tracker = tracker.clone();
-        let tls = tls.clone();
-        let read_timeout = header_read_timeout_sec;
+        let tls = ctx.tls.clone();
+        let read_timeout = ctx.header_read_timeout_sec;
 
         tracker.clone().spawn(async move {
             let permit = Arc::new(permit);
+            let ctx_conn = ServerContext {
+                router,
+                ip: peer.ip(),
+                proto: "https",
+                shutdown,
+                read_timeout,
+                max_body_bytes: ctx.max_body_bytes,
+                permit,
+                tracker,
+            };
             match tls {
                 Some((acceptor, tls_handshake_timeout)) => {
                     match timeout(
@@ -82,38 +105,12 @@ pub async fn run(
                     )
                     .await
                     {
-                        Ok(Ok(s)) => {
-                            serve_conn(
-                                s,
-                                router,
-                                peer.ip(),
-                                "https",
-                                shutdown,
-                                read_timeout,
-                                max_body_bytes,
-                                permit,
-                                tracker,
-                            )
-                            .await
-                        }
+                        Ok(Ok(s)) => serve_conn(s, ctx_conn).await,
                         Ok(Err(e)) => tracing::warn!("TLS handshake failed: {e}"),
                         Err(_) => tracing::warn!("TLS handshake timeout"),
                     }
                 }
-                None => {
-                    serve_conn(
-                        stream,
-                        router,
-                        peer.ip(),
-                        "http",
-                        shutdown,
-                        read_timeout,
-                        max_body_bytes,
-                        permit,
-                        tracker,
-                    )
-                    .await
-                }
+                None => serve_conn(stream, ctx_conn).await,
             }
         });
     }
@@ -121,7 +118,7 @@ pub async fn run(
     drop(listener);
     tracker.close();
     if tokio::time::timeout(
-        Duration::from_secs(graceful_shutdown_timeout_sec),
+        Duration::from_secs(ctx.graceful_shutdown_timeout_sec),
         tracker.wait(),
     )
     .await
@@ -132,40 +129,31 @@ pub async fn run(
     Ok(())
 }
 
-async fn serve_conn<S>(
-    stream: S,
-    router: Arc<ArcSwap<L7Router>>,
-    ip: std::net::IpAddr,
-    proto: &'static str,
-    shutdown: CancellationToken,
-    read_timeout: u64,
-    max_body_bytes: usize,
-    permit: Arc<OwnedSemaphorePermit>,
-    tracker: TaskTracker,
-) where
+async fn serve_conn<S>(stream: S, ctx: ServerContext)
+where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let service = service_fn(move |req| {
         access_log(
-            router.load_full(),
+            ctx.router.load_full(),
             req,
-            ip,
-            proto,
-            max_body_bytes,
-            Arc::clone(&permit),
-            tracker.clone(),
+            ctx.ip,
+            ctx.proto,
+            ctx.max_body_bytes,
+            Arc::clone(&ctx.permit),
+            ctx.tracker.clone(),
         )
     });
     let conn = http1::Builder::new()
         .timer(TokioTimer::new())
-        .header_read_timeout(Duration::from_secs(read_timeout))
+        .header_read_timeout(Duration::from_secs(ctx.read_timeout))
         .serve_connection(TokioIo::new(stream), service)
         .with_upgrades();
     tokio::pin!(conn);
 
     let result = tokio::select! {
         res = conn.as_mut() => res,
-        _ = shutdown.cancelled() => {
+        _ = ctx.shutdown.cancelled() => {
             conn.as_mut().graceful_shutdown();
             conn.as_mut().await
         }
