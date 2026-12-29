@@ -108,13 +108,13 @@ impl<B: Body> Body for GuardedBody<B> {
                 guard.record_failure();
             }
         }
-        if matches!(&frame, Poll::Ready(None)) {
-            if let Some(guard) = &this.guard {
-                if guard.is_probe() {
-                    guard.record_success();
-                }
-            }
+        if matches!(&frame, Poll::Ready(None))
+            && let Some(guard) = &this.guard
+            && guard.is_probe()
+        {
+            guard.record_success();
         }
+
         if matches!(&frame, Poll::Ready(None) | Poll::Ready(Some(Err(_)))) {
             this.guard.take();
         }
