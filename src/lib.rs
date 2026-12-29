@@ -49,7 +49,7 @@ pub async fn run(cfg: ConfigSections) -> Result<()> {
         .as_ref()
         .and_then(|l7| l7.tls.as_ref())
         .map(|tls| {
-            proxy::proxy_l7::tls::load_tls_acceptor(&tls.cert, &tls.key)
+            proxy::proxy_l7::tls::load_tls_acceptor(tls)
                 .map(|acceptor| (acceptor, tls.tls_handshake_timeout))
         })
         .transpose()?;
@@ -102,15 +102,7 @@ pub async fn run(cfg: ConfigSections) -> Result<()> {
                 if current.listen_addr != next.listen_addr {
                     tracing::warn!("config.l7.listen_addr changed; restart required");
                 }
-                if current
-                    .tls
-                    .as_ref()
-                    .map(|tls| (&tls.cert, &tls.key, tls.tls_handshake_timeout))
-                    != next
-                        .tls
-                        .as_ref()
-                        .map(|tls| (&tls.cert, &tls.key, tls.tls_handshake_timeout))
-                {
+                if current.tls != next.tls {
                     tracing::warn!("config.l7.tls changed; restart required");
                 }
                 if current.max_connections != next.max_connections {

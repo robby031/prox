@@ -91,9 +91,18 @@ Routing berdasarkan `host` dan `prefix`. Route dengan `host` dicek duluan, lalu 
 | :---------------------- | :-------------------- | :------------------------------------------------------- |
 | `cert`                  | wajib (jika ada blok) | Path sertifikat PEM (bisa berisi chain).                 |
 | `key`                   | wajib (jika ada blok) | Path private key PEM.                                    |
+| `sni`                   | kosong                | Peta hostname ke `cert` dan `key` khusus hostname itu.   |
 | `tls_handshake_timeout` | `5`                   | Batas waktu handshake TLS (detik, harus lebih dari `0`). |
 
-- Cert & key dibaca saat startup.
+- `cert` dan `key` utama dipakai jika SNI kosong atau tidak cocok. Contoh:
+
+  ```toml
+  [config.l7.tls.sni]
+  "api.example.com" = { cert = "api-cert.pem", key = "api-key.pem" }
+  "app.example.com" = { cert = "app-cert.pem", key = "app-key.pem" }
+  ```
+
+- Sertifikat harus berlaku untuk hostname yang dipetakan. Semua cert & key dibaca saat startup.
 - Tanpa verifikasi sertifikat klien. Gagal atau timeout handshake langsung tutup koneksi.
 
 ## `[config.l7.headers]`
@@ -183,5 +192,6 @@ Kirim `SIGHUP` buat reload `config.toml`. Kalau invalid atau gagal validasi, con
 | `max_body_bytes`                |                            |       ✓       |
 | `graceful_shutdown_timeout_sec` |                            |       ✓       |
 | `header_read_timeout_sec`       |                            |       ✓       |
-| `[config.l4]`                   |                            |       ✓       |
-| `[config.l7]`                   |                            |       ✓       |
+| Hapus `[config.l4]`             |                            |       ✓       |
+| Hapus `[config.l7]`             |                            |       ✓       |
+| `[config.l7.tls.sni]`           |                            |       ✓       |

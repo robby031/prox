@@ -51,6 +51,11 @@ key = "key.pem"
 # Opsional; tls_handshake_timeout default 5 sec
 # tls_handshake_timeout = 5
 
+# Opsional; sertifikat khusus hostname SNI. Host yang tidak cocok memakai cert/key tunggal.
+# [config.l7.tls.sni]
+# "api.example.com" = { cert = "api-cert.pem", key = "api-key.pem" }
+# "app.example.com" = { cert = "app-cert.pem", key = "app-key.pem" }
+
 [config.l7.headers]
 # Opsional; header_read_timeout_sec default 10 sec
 # header_read_timeout_sec = 10

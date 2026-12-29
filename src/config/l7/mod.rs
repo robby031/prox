@@ -2,7 +2,7 @@ pub mod circuit_breaker;
 mod headers;
 pub mod rate_limit;
 pub mod route;
-mod tls;
+pub(crate) mod tls;
 
 use crate::config::default::{
     default_graceful_shutdown_timeout_sec, default_health_path, default_interval_sec,
