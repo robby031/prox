@@ -2,3 +2,6 @@
 .DS_STORE
 /tester
 *.pem
+docker-compose.yml
+config.docker.toml
+Dockerfile
