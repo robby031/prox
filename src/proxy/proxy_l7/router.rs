@@ -1,6 +1,6 @@
 use crate::config::l7::circuit_breaker::CircuitBreakerConfig;
 use crate::config::l7::rate_limit::RateLimitConfig;
-use crate::config::l7::route::RouteConfig;
+use crate::config::l7::route::{RouteConfig, parse_ip_net};
 use crate::lb::round_robin::RoundRobin;
 use crate::proxy::proxy_l7::health;
 use crate::proxy::proxy_l7::parse_headers;
@@ -9,6 +9,7 @@ use crate::proxy::proxy_l7::response::{ErrorPages, HttpClient, build_client};
 
 use anyhow::Result;
 use hyper::header::{HOST, HeaderMap};
+use ipnet::IpNet;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -24,6 +25,8 @@ struct RoutePool {
     max_attempt: usize,
     headers: HeaderMap,
     response_headers: HeaderMap,
+    allow_ips: Vec<IpNet>,
+    deny_ips: Vec<IpNet>,
     rate_limit: Option<RateLimit>,
     health_path: String,
 }
@@ -64,6 +67,16 @@ impl L7Router {
             .map(|r| {
                 let headers = parse_headers(&r.headers)?;
                 let response_headers = parse_headers(&r.response_headers)?;
+                let allow_ips = r
+                    .allow_ips
+                    .iter()
+                    .map(|ip| parse_ip_net(ip))
+                    .collect::<Result<Vec<_>>>()?;
+                let deny_ips = r
+                    .deny_ips
+                    .iter()
+                    .map(|ip| parse_ip_net(ip))
+                    .collect::<Result<Vec<_>>>()?;
                 let rate_limit = r
                     .rate_limit
                     .or_else(|| ctx.rate_limit_cfg.clone())
@@ -94,6 +107,8 @@ impl L7Router {
                 Ok(RoutePool {
                     headers,
                     response_headers,
+                    allow_ips,
+                    deny_ips,
                     rate_limit,
                     health_path,
                     lb,
@@ -175,6 +190,20 @@ impl L7Router {
             .map_or(Ok(()), |l| l.check(ip))
     }
 
+    pub fn allows_ip(&self, path: &str, headers: &HeaderMap, ip: IpAddr) -> bool {
+        let mapped_ip = match ip {
+            IpAddr::V6(addr) => addr.to_ipv4_mapped().map(IpAddr::V4),
+            _ => None,
+        };
+        let matches_ip = |net: &IpNet| {
+            net.contains(&ip) || mapped_ip.is_some_and(|mapped| net.contains(&mapped))
+        };
+        self.find_route(path, headers).is_none_or(|route| {
+            !route.deny_ips.iter().any(matches_ip)
+                && (route.allow_ips.is_empty() || route.allow_ips.iter().any(matches_ip))
+        })
+    }
+
     pub fn select_pool(
         &self,
         path: &str,
@@ -254,6 +283,8 @@ mod tests {
             max_attempt: 1,
             headers: HashMap::new(),
             response_headers: HashMap::new(),
+            allow_ips: Vec::new(),
+            deny_ips: Vec::new(),
             rate_limit: None,
             health_path: None,
             circuit_breaker: None,
@@ -301,6 +332,33 @@ mod tests {
 
         assert_eq!(host_name("API.Localhost:8080"), "API.Localhost");
         assert_eq!(host_name("[::1]:8080"), "[::1]");
+    }
+
+    #[tokio::test]
+    async fn route_ip_rules_use_peer_ip_and_deny_takes_precedence() {
+        let mut admin = route(Some("admin.localhost"), "/admin");
+        admin.allow_ips = vec!["192.0.2.0/24".into(), "2001:db8::/32".into()];
+        admin.deny_ips = vec!["192.0.2.3".into(), "::ffff:192.0.2.4/128".into()];
+        let mut denied = route(None, "/blocked");
+        denied.deny_ips = vec!["203.0.113.0/24".into()];
+        let router = router(vec![admin, denied], fallback(), None);
+        let mut headers = HeaderMap::new();
+        headers.insert(HOST, "admin.localhost".parse().unwrap());
+        headers.insert("x-forwarded-for", "192.0.2.2".parse().unwrap());
+
+        assert!(router.allows_ip("/admin", &headers, "192.0.2.2".parse().unwrap()));
+        assert!(router.allows_ip("/admin", &headers, "::ffff:192.0.2.2".parse().unwrap()));
+        assert!(!router.allows_ip("/admin", &headers, "192.0.2.3".parse().unwrap()));
+        assert!(!router.allows_ip("/admin", &headers, "::ffff:192.0.2.4".parse().unwrap()));
+        assert!(!router.allows_ip("/admin", &headers, "198.51.100.1".parse().unwrap()));
+        assert!(router.allows_ip("/admin", &headers, "2001:db8::1".parse().unwrap()));
+        assert!(!router.allows_ip("/admin", &headers, "2001:db9::1".parse().unwrap()));
+        assert!(router.allows_ip("/public", &headers, "198.51.100.1".parse().unwrap()));
+
+        headers.insert(HOST, "other.localhost".parse().unwrap());
+        assert!(router.allows_ip("/admin", &headers, "198.51.100.1".parse().unwrap()));
+        assert!(!router.allows_ip("/blocked", &headers, "203.0.113.1".parse().unwrap()));
+        assert!(router.allows_ip("/blocked", &headers, "198.51.100.1".parse().unwrap()));
     }
 
     #[tokio::test]

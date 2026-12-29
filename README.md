@@ -59,7 +59,7 @@ Listener tanpa TLS memakai HTTP/1.1.
   - Contoh: `backup_backends = ["127.0.0.1:3003"]` dan `backend_weights = { "127.0.0.1:3001" = 3, "127.0.0.1:3002" = 1 }`.
 - Alamat di `backend_weights` harus ada di daftar utama atau cadangan dan nggak boleh duplikat antar daftar (aturan sama berlaku di `[config.l4]` dan `[[config.l7.routes]]`).
 - Body request di-streaming dan dibatasi `max_body_bytes`. `Content-Length` kebesaran langsung balas `413`; kalau lewat saat streaming, proxy balas `413` selama respons backend belum terkirim.
-- Error buatan proxy: `413`, `429`, `502`, `503`, `504`.
+- Error buatan proxy: `403`, `413`, `429`, `502`, `503`, `504`.
 - Custom error pages: isi `[config.l7.error_pages]` pakai pasangan kode status dan path HTML (contoh `"503" = "errors/503.html"`). Dibaca saat startup & reload; file gagal dibaca atau kode di luar `4xx`/`5xx` bikin config gagal. Error dari backend diteruskan apa adanya.
 - Backend HTTPS pakai root CA publik + verifikasi hostname. Pakai `backend_ca_cert` kalau butuh CA internal (berlaku juga buat health check HTTPS).
 - WebSocket yang berhasil upgrade tetap makan 1 slot `max_connections` sampai tunnel tutup, dan ditunggu sampai `graceful_shutdown_timeout_sec` saat shutdown.
@@ -82,6 +82,8 @@ Routing berdasarkan `host` dan `prefix`. Route dengan `host` dicek duluan, lalu 
 | `strip_prefix`     | `false`       | Jika `true`, `prefix` dihapus sebelum ke backend (`/api/users` jadi `/users`, `/api` jadi `/`, query tetap ada) dan `x-forwarded-prefix` diisi nilai `prefix`. |
 | `headers`          | kosong        | Header tambahan route; nama yang sama menimpa header klien.                                                                                                    |
 | `response_headers` | kosong        | Header respons route; nama yang sama menimpa header dari backend/proxy.                                                                                        |
+| `allow_ips`        | kosong        | IP/CIDR yang boleh mengakses route; jika kosong, semua IP boleh kecuali yang ditolak `deny_ips`.                                                               |
+| `deny_ips`         | kosong        | IP/CIDR yang ditolak pada route.                                                                                                                               |
 | `rate_limit`       | ikut global   | Rate limit khusus route (pakai counter sendiri kalau diisi).                                                                                                   |
 | `circuit_breaker`  | ikut L7       | Circuit breaker khusus pool route.                                                                                                                             |
 
@@ -90,6 +92,8 @@ Routing berdasarkan `host` dan `prefix`. Route dengan `host` dicek duluan, lalu 
 - `response_headers` berlaku untuk semua respons pada route yang cocok, termasuk error dari proxy dan backend.
   - Contoh: `response_headers = { strict-transport-security = "max-age=31536000", access-control-allow-origin = "https://app.example.com" }`.
   - Backend tetap menangani request preflight CORS (`OPTIONS`).
+- `allow_ips` dan `deny_ips` menerima IPv4, IPv6, atau CIDR. Jika IP cocok dengan kedua daftar, `deny_ips` menang. Request yang ditolak mendapat `403` sebelum mencapai backend atau rate limit.
+- Pemeriksaan memakai IP koneksi ke proxy, bukan `X-Forwarded-For`. Jika ada proxy lain di depan, yang diperiksa adalah IP proxy tersebut.
 
 ## `[config.l7.tls]`
 
@@ -203,6 +207,7 @@ Kirim `SIGHUP` buat reload `config.toml`. Kalau invalid atau gagal validasi, con
 | `routes`                        |             ✓              |               |
 | `headers`                       |             ✓              |               |
 | `response_headers`              |             ✓              |               |
+| `allow_ips` / `deny_ips`         |             ✓              |               |
 | `rate_limit`                    |             ✓              |               |
 | `circuit_breaker`               |             ✓              |               |
 | `error_pages`                   |             ✓              |               |

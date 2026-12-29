@@ -48,26 +48,30 @@ pub async fn access_log(
         .to_string();
     let response_headers = router.response_headers(&path, req.headers());
 
-    let mut res = match router.check_rate_limit(&path, req.headers(), client_ip) {
-        Ok(()) => {
-            handle_request(
-                Arc::clone(&router),
-                req,
-                client_ip,
-                proto,
-                &request_id,
-                max_body_bytes,
-                permit,
-                tracker,
-            )
-            .await?
-        }
-        Err(seconds) => {
-            let mut response = router.error_pages.respond(ProxError::RateLimitExceeded);
-            response
-                .headers_mut()
-                .insert(RETRY_AFTER, HeaderValue::from(seconds));
-            response
+    let mut res = if !router.allows_ip(&path, req.headers(), client_ip) {
+        router.error_pages.respond(ProxError::IpAccessDenied)
+    } else {
+        match router.check_rate_limit(&path, req.headers(), client_ip) {
+            Ok(()) => {
+                handle_request(
+                    Arc::clone(&router),
+                    req,
+                    client_ip,
+                    proto,
+                    &request_id,
+                    max_body_bytes,
+                    permit,
+                    tracker,
+                )
+                .await?
+            }
+            Err(seconds) => {
+                let mut response = router.error_pages.respond(ProxError::RateLimitExceeded);
+                response
+                    .headers_mut()
+                    .insert(RETRY_AFTER, HeaderValue::from(seconds));
+                response
+            }
         }
     };
 

@@ -94,5 +94,12 @@ headers = { x-env = "dev", x-service = "api" }
 # Opsional; menimpa circuit breaker global untuk pool route ini.
 # circuit_breaker = { failure_threshold = 3, cooldown_sec = 30 }
 
+# Contoh route /admin dengan pembatasan IP.
+# [[config.l7.routes]]
+# prefix = "/admin"
+# backends = ["127.0.0.1:4001"]
+# allow_ips = ["192.0.2.0/24", "2001:db8::1"]
+# deny_ips = ["192.0.2.3"]
+
 [config.metrics]
 listen_addr = "127.0.0.1:9100"

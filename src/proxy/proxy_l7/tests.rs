@@ -204,6 +204,73 @@ async fn request_id_is_forwarded_to_backend() {
 }
 
 #[tokio::test]
+async fn route_ip_rules_reject_before_forwarding() {
+    let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend_addr = backend.local_addr().unwrap();
+    let admin_calls = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&admin_calls);
+    let backend_task = tokio::spawn(async move {
+        loop {
+            let (stream, _) = backend.accept().await.unwrap();
+            let seen = Arc::clone(&seen);
+            tokio::spawn(async move {
+                let service = service_fn(move |req: Request<hyper::body::Incoming>| {
+                    if req.uri().path().starts_with("/admin") {
+                        seen.fetch_add(1, Ordering::Relaxed);
+                    }
+                    async { Ok::<_, Infallible>(Response::new(Full::new(Bytes::new()))) }
+                });
+                let _ = http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+
+    let route: RouteConfig = toml::from_str(&format!(
+        "prefix = '/admin'\nbackends = ['{backend_addr}']\nallow_ips = ['192.0.2.0/24']\nresponse_headers = {{ x-admin = 'protected' }}"
+    )).unwrap();
+    route.validate().unwrap();
+    let ctx = RouterContext {
+        routes_cfg: vec![route],
+        fallback: Arc::new(RoundRobin::new(
+            "fallback",
+            vec![backend_addr.to_string()],
+            1000,
+            Balance::RoundRobin,
+        )),
+        fallback_timeout_ms: 1000,
+        fallback_max_attempt: 1,
+        fallback_headers: HashMap::new(),
+        rate_limit_cfg: None,
+        secret: None,
+        interval_health: 3600,
+        backend_ca_cert: None,
+        health_path: "/",
+        circuit_breaker_cfg: None,
+        error_page_paths: &HashMap::new(),
+    };
+    let router = Arc::new(ArcSwap::from_pointee(L7Router::new(ctx).unwrap()));
+    let (addr, shutdown, task) = spawn_proxy(router, 10, 1024).await;
+
+    let denied = send_request(
+        addr,
+        b"GET /admin/users HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 192.0.2.2\r\n\r\n",
+    )
+    .await
+    .to_ascii_lowercase();
+    assert!(denied.starts_with("http/1.1 403"), "{denied}");
+    assert!(denied.contains("x-admin: protected\r\n"), "{denied}");
+    assert_eq!(admin_calls.load(Ordering::Relaxed), 0);
+
+    let public = send_request(addr, b"GET /public HTTP/1.1\r\nHost: localhost\r\n\r\n").await;
+    assert!(public.starts_with("HTTP/1.1 200"), "{public}");
+
+    stop_proxy(shutdown, task).await;
+    backend_task.abort();
+}
+
+#[tokio::test]
 async fn route_response_headers_override_backend_and_cover_errors() {
     let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let backend_addr = backend.local_addr().unwrap();
