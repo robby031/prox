@@ -8,6 +8,7 @@ const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 const X_FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
 const X_FORWARDED_PREFIX: HeaderName = HeaderName::from_static("x-forwarded-prefix");
 const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
+const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 const X_PROXY_TIMESTAMP: HeaderName = HeaderName::from_static("x-proxy-timestamp");
 const X_PROXY_SIGNATURE: HeaderName = HeaderName::from_static("x-proxy-signature");
 
@@ -46,6 +47,19 @@ pub struct HeaderContext<'a> {
     pub path_query: &'a str,
     pub stripped_prefix: Option<&'a str>,
     pub secret: Option<&'a str>,
+    pub request_id: &'a HeaderValue,
+}
+
+pub fn resolve_request_id(headers: &HeaderMap) -> HeaderValue {
+    headers
+        .get(X_REQUEST_ID)
+        .filter(|value| {
+            value
+                .to_str()
+                .is_ok_and(|id| !id.trim().is_empty() && id.len() <= 128)
+        })
+        .cloned()
+        .unwrap_or_else(|| HeaderValue::from_str(&uuid::Uuid::new_v4().to_string()).unwrap())
 }
 
 pub fn build_headers(parts: &Parts, extra: &HeaderMap, ctx: &HeaderContext<'_>) -> HeaderMap {
@@ -74,6 +88,7 @@ pub fn build_headers(parts: &Parts, extra: &HeaderMap, ctx: &HeaderContext<'_>) 
         headers.append(X_FORWARDED_FOR, ip);
     }
     headers.insert(X_FORWARDED_PROTO, HeaderValue::from_static(ctx.proto));
+    headers.insert(X_REQUEST_ID, ctx.request_id.clone());
 
     // Buang kiriman client agar tidak bisa dipalsukan.
     headers.remove(X_PROXY_TIMESTAMP);
@@ -120,9 +135,11 @@ mod tests {
             .header(X_FORWARDED_HOST, "spoofed.localhost")
             .header(X_FORWARDED_PREFIX, "/spoofed")
             .header(X_FORWARDED_PROTO, "https")
+            .header(X_REQUEST_ID, "client-123")
             .body(())
             .unwrap();
         let (parts, _) = request.into_parts();
+        let request_id = resolve_request_id(&parts.headers);
 
         let ctx = HeaderContext {
             addr: "127.0.0.1:3000",
@@ -131,10 +148,15 @@ mod tests {
             path_query: "/users?page=2",
             stripped_prefix: Some("/api"),
             secret: Some("secret"),
+            request_id: &request_id,
         };
 
         let mut extra = HeaderMap::new();
         extra.insert(X_FORWARDED_PROTO, HeaderValue::from_static("https"));
+        extra.insert(
+            X_REQUEST_ID,
+            HeaderValue::from_static("configured-override"),
+        );
         let headers = build_headers(&parts, &extra, &ctx);
         let timestamp: u64 = headers
             .get(X_PROXY_TIMESTAMP)
@@ -149,6 +171,7 @@ mod tests {
         assert_eq!(headers.get(X_FORWARDED_HOST).unwrap(), "API.Localhost:8080");
         assert_eq!(headers.get(X_FORWARDED_PREFIX).unwrap(), "/api");
         assert_eq!(headers.get(X_FORWARDED_PROTO).unwrap(), "http");
+        assert_eq!(headers.get(X_REQUEST_ID).unwrap(), "client-123");
         assert_eq!(
             signature,
             sign(b"secret", timestamp, "GET", "/users?page=2")
@@ -170,9 +193,25 @@ mod tests {
             path_query: "/users?page=2",
             stripped_prefix: None,
             secret: None,
+            request_id: &request_id,
         };
 
         let unstripped = build_headers(&parts, &HeaderMap::new(), &ctx);
         assert!(!unstripped.contains_key(X_FORWARDED_PREFIX));
+    }
+
+    #[test]
+    fn request_id_is_generated_when_missing_or_empty() {
+        let mut headers = HeaderMap::new();
+        let first = resolve_request_id(&headers);
+        let second = resolve_request_id(&headers);
+        assert!(uuid::Uuid::parse_str(first.to_str().unwrap()).is_ok());
+        assert_ne!(first, second);
+
+        headers.insert(X_REQUEST_ID, HeaderValue::from_static(" "));
+        assert!(uuid::Uuid::parse_str(resolve_request_id(&headers).to_str().unwrap()).is_ok());
+
+        headers.insert(X_REQUEST_ID, HeaderValue::from_static("client-123"));
+        assert_eq!(resolve_request_id(&headers), "client-123");
     }
 }

@@ -144,6 +144,66 @@ async fn stop_proxy(shutdown: CancellationToken, task: ProxyTask) {
 }
 
 #[tokio::test]
+async fn request_id_is_forwarded_to_backend() {
+    let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend_addr = backend.local_addr().unwrap();
+    let (ids, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let backend_task = tokio::spawn(async move {
+        loop {
+            let (stream, _) = backend.accept().await.unwrap();
+            let ids = ids.clone();
+            tokio::spawn(async move {
+                let service = service_fn(move |req: Request<hyper::body::Incoming>| {
+                    let ids = ids.clone();
+                    async move {
+                        if req.uri().path() == "/trace" {
+                            ids.send(req.headers().get("x-request-id").unwrap().clone())
+                                .unwrap();
+                        }
+                        Ok::<_, Infallible>(Response::new(Full::new(Bytes::new())))
+                    }
+                });
+                let _ = http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+
+    let pool = Arc::new(RoundRobin::new(
+        "test",
+        vec![backend_addr.to_string()],
+        1000,
+        Balance::RoundRobin,
+    ));
+    let (addr, shutdown, task) = spawn_proxy(router(pool, 1000, "/", None), 10, 1024).await;
+    let provided = send_request(
+        addr,
+        b"GET /trace HTTP/1.1\r\nHost: localhost\r\nX-Request-Id: client-123\r\n\r\n",
+    )
+    .await;
+    assert!(provided.starts_with("HTTP/1.1 200"));
+    assert_eq!(
+        timeout(Duration::from_secs(2), received.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        "client-123"
+    );
+
+    let generated = send_request(addr, b"GET /trace HTTP/1.1\r\nHost: localhost\r\n\r\n").await;
+    assert!(generated.starts_with("HTTP/1.1 200"));
+    let id = timeout(Duration::from_secs(2), received.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(uuid::Uuid::parse_str(id.to_str().unwrap()).is_ok());
+
+    stop_proxy(shutdown, task).await;
+    backend_task.abort();
+}
+
+#[tokio::test]
 async fn route_response_headers_override_backend_and_cover_errors() {
     let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let backend_addr = backend.local_addr().unwrap();

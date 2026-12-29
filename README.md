@@ -68,26 +68,28 @@ Listener tanpa TLS memakai HTTP/1.1.
 
 Routing berdasarkan `host` dan `prefix`. Route dengan `host` dicek duluan, lalu diurutkan dari `prefix` terpanjang. Route tanpa `host` berlaku untuk semua domain.
 
-| Field             | Default       | Keterangan                                                                                                                                                     |
-| :---------------- | :------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `prefix`          | wajib         | Awalan path (harus diawali `/`), cocok per segmen (`/api` cocok ke `/api` & `/api/users`, bukan `/apixyz`).                                                    |
-| `host`            | tidak ada     | Host yang harus cocok (case-insensitive, tanpa port). Kosong berarti semua host.                                                                               |
-| `backends`        | wajib         | Daftar backend untuk route ini (default HTTP, tidak boleh kosong).                                                                                             |
-| `backup_backends` | kosong        | Backend cadangan route saat semua utama down/cooldown.                                                                                                         |
-| `backend_weights` | kosong        | Bobot per backend route (default `1`).                                                                                                                         |
-| `balance`         | `round_robin` | Strategi pool route: `round_robin` atau `least_conn`.                                                                                                          |
-| `timeout_ms`      | `2000`        | Batas waktu request dan health check route (ms, harus lebih dari `0`).                                                                                         |
-| `health_path`     | ikut L7       | Path `GET` health check khusus route.                                                                                                                          |
-| `max_attempt`     | `2`           | Maksimal percobaan route (harus lebih dari `0`). Retry cuma untuk `GET`, `HEAD`, `OPTIONS` tanpa body.                                                         |
-| `strip_prefix`    | `false`       | Jika `true`, `prefix` dihapus sebelum ke backend (`/api/users` jadi `/users`, `/api` jadi `/`, query tetap ada) dan `x-forwarded-prefix` diisi nilai `prefix`. |
-| `headers`         | kosong        | Header tambahan route; nama yang sama menimpa header klien.                                                                                                    |
+| Field              | Default       | Keterangan                                                                                                                                                     |
+| :----------------- | :------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prefix`           | wajib         | Awalan path (harus diawali `/`), cocok per segmen (`/api` cocok ke `/api` & `/api/users`, bukan `/apixyz`).                                                    |
+| `host`             | tidak ada     | Host yang harus cocok (case-insensitive, tanpa port). Kosong berarti semua host.                                                                               |
+| `backends`         | wajib         | Daftar backend untuk route ini (default HTTP, tidak boleh kosong).                                                                                             |
+| `backup_backends`  | kosong        | Backend cadangan route saat semua utama down/cooldown.                                                                                                         |
+| `backend_weights`  | kosong        | Bobot per backend route (default `1`).                                                                                                                         |
+| `balance`          | `round_robin` | Strategi pool route: `round_robin` atau `least_conn`.                                                                                                          |
+| `timeout_ms`       | `2000`        | Batas waktu request dan health check route (ms, harus lebih dari `0`).                                                                                         |
+| `health_path`      | ikut L7       | Path `GET` health check khusus route.                                                                                                                          |
+| `max_attempt`      | `2`           | Maksimal percobaan route (harus lebih dari `0`). Retry cuma untuk `GET`, `HEAD`, `OPTIONS` tanpa body.                                                         |
+| `strip_prefix`     | `false`       | Jika `true`, `prefix` dihapus sebelum ke backend (`/api/users` jadi `/users`, `/api` jadi `/`, query tetap ada) dan `x-forwarded-prefix` diisi nilai `prefix`. |
+| `headers`          | kosong        | Header tambahan route; nama yang sama menimpa header klien.                                                                                                    |
 | `response_headers` | kosong        | Header respons route; nama yang sama menimpa header dari backend/proxy.                                                                                        |
-| `rate_limit`      | ikut global   | Rate limit khusus route (pakai counter sendiri kalau diisi).                                                                                                   |
-| `circuit_breaker` | ikut L7       | Circuit breaker khusus pool route.                                                                                                                             |
+| `rate_limit`       | ikut global   | Rate limit khusus route (pakai counter sendiri kalau diisi).                                                                                                   |
+| `circuit_breaker`  | ikut L7       | Circuit breaker khusus pool route.                                                                                                                             |
 
 - Kalau nggak ada route yang cocok, request masuk ke pool `[config.l7]` tanpa ubah path.
 - `health_path` dikirim langsung ke backend tanpa kena `strip_prefix`.
-- `response_headers` berlaku untuk semua respons pada route yang cocok, termasuk error dari proxy dan backend. Contoh: `response_headers = { strict-transport-security = "max-age=31536000", access-control-allow-origin = "https://app.example.com" }`. Backend tetap menangani request preflight CORS (`OPTIONS`).
+- `response_headers` berlaku untuk semua respons pada route yang cocok, termasuk error dari proxy dan backend.
+  - Contoh: `response_headers = { strict-transport-security = "max-age=31536000", access-control-allow-origin = "https://app.example.com" }`.
+  - Backend tetap menangani request preflight CORS (`OPTIONS`).
 
 ## `[config.l7.tls]`
 
@@ -126,7 +128,7 @@ Semua metode dibalas `308 Permanent Redirect`. Header `Location` memakai host da
 Pasangan `nama = "nilai"` yang ditambah ke semua request ke pool fallback (menimpa header klien kalau namanya sama).
 `header_read_timeout_sec` mengatur batas baca header request HTTP/1.1 (default `10` detik, harus lebih dari `0`) dan nggak diteruskan ke backend.
 
-Header yang dikelola otomatis oleh proxy (menimpa config/klien):
+Header yang dikelola otomatis oleh proxy:
 
 | Header               | Perilaku                                                              |
 | :------------------- | :-------------------------------------------------------------------- |
@@ -134,11 +136,13 @@ Header yang dikelola otomatis oleh proxy (menimpa config/klien):
 | `x-forwarded-host`   | Diisi `Host` asli dari klien.                                         |
 | `x-forwarded-for`    | Ditambah IP klien.                                                    |
 | `x-forwarded-proto`  | Diisi `http` atau `https` sesuai koneksi ke listener.                 |
+| `x-request-id`       | ID klien yang valid atau UUID baru.                                   |
 | `x-forwarded-prefix` | Diisi `prefix` route kalau `strip_prefix = true`, selain itu dihapus. |
 | `x-proxy-timestamp`  | Dihapus dari klien.                                                   |
 | `x-proxy-signature`  | Dihapus dari klien.                                                   |
 
 Kalau `PROX_SECRET` aktif, `x-proxy-timestamp` dan `x-proxy-signature` diisi ulang setelah dihapus.
+`x-request-id` dari klien dipakai jika tidak kosong dan maksimal 128 karakter. ID yang dipilih dicatat di access log dan diteruskan ke backend.
 
 Header hop-by-hop yang dibersihkan (baik request maupun respons): `connection`, `keep-alive`, `transfer-encoding`, `upgrade`, `te`, `trailer`, `proxy-authorization`, plus header apa pun yang disebut di `Connection`.
 

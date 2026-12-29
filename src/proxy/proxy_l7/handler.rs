@@ -1,6 +1,8 @@
 use crate::proxy::proxy_l7::L7Router;
 use crate::proxy::proxy_l7::errors::ProxError;
-use crate::proxy::proxy_l7::headers::{HeaderContext, build_headers, strip_hop_by_hop};
+use crate::proxy::proxy_l7::headers::{
+    HeaderContext, build_headers, resolve_request_id, strip_hop_by_hop,
+};
 use crate::proxy::proxy_l7::response::{ReqBody, RespBody, tracked_body};
 
 use anyhow::Result;
@@ -37,6 +39,7 @@ pub async fn access_log(
 ) -> Result<Response<RespBody>, Infallible> {
     let start = std::time::Instant::now();
     let method = req.method().clone();
+    let request_id = resolve_request_id(req.headers());
     let path = req.uri().path().to_string();
     let pool = router
         .select_pool(&path, req.headers())
@@ -52,6 +55,7 @@ pub async fn access_log(
                 req,
                 client_ip,
                 proto,
+                &request_id,
                 max_body_bytes,
                 permit,
                 tracker,
@@ -83,6 +87,7 @@ pub async fn access_log(
         .map_or("-", |b| b.0.as_str());
     tracing::info!(
         client = %client_ip,
+        request_id = request_id.to_str().unwrap_or("-"),
         %method,
         path,
         pool,
@@ -98,6 +103,7 @@ async fn handle_request(
     req: Request<Incoming>,
     client_ip: std::net::IpAddr,
     proto: &'static str,
+    request_id: &HeaderValue,
     max_body_bytes: usize,
     permit: Arc<OwnedSemaphorePermit>,
     tracker: TaskTracker,
@@ -174,6 +180,7 @@ async fn handle_request(
             path_query: &path_query,
             stripped_prefix,
             secret: router.secret.as_deref(),
+            request_id,
         };
 
         let out_body = body.take().unwrap_or_else(|| {
