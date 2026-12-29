@@ -5,3 +5,5 @@
 docker-compose.yml
 config.docker.toml
 Dockerfile
+
+config.toml
