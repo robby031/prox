@@ -87,8 +87,8 @@ fn router(
         rate_limit_cfg: None,
         secret: None,
         interval_health: 3600,
-        backend_ca_cert: backend_ca_cert,
-        health_path: health_path,
+        backend_ca_cert,
+        health_path,
         circuit_breaker_cfg: None,
         error_page_paths: &HashMap::new(),
     };

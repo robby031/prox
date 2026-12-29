@@ -267,7 +267,7 @@ mod tests {
     ) -> L7Router {
         let ctx = RouterContext {
             routes_cfg: routes,
-            fallback: fallback,
+            fallback,
             fallback_timeout_ms: 100,
             fallback_max_attempt: 1,
             fallback_headers: HashMap::new(),
