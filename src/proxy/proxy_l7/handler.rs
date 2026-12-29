@@ -1,3 +1,7 @@
+use crate::proxy::proxy_l7::L7Router;
+use crate::proxy::proxy_l7::headers::{build_headers, strip_hop_by_hop};
+use crate::proxy::proxy_l7::response::{ReqBody, RespBody, tracked_body};
+
 use anyhow::Result;
 use http_body_util::{BodyExt, Empty, LengthLimitError, Limited};
 use hyper::body::{Body as _, Bytes, Incoming};
@@ -12,17 +16,13 @@ use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 
-use crate::proxy::proxy_l7::L7Router;
-use crate::proxy::proxy_l7::headers::{build_headers, strip_hop_by_hop};
-use crate::proxy::proxy_l7::response::{ReqBody, RespBody, tracked_body};
-
 #[derive(Clone)]
 struct Backend(String);
 
 const WS_CONNECTION_UPGRADE: HeaderValue = HeaderValue::from_static("upgrade");
 const WS_UPGRADE_PROTOCOL: HeaderValue = HeaderValue::from_static("websocket");
 const HEADER_PROX: HeaderValue = HeaderValue::from_static("prox");
-pub const X_PROXY: HeaderName = HeaderName::from_static("x-proxy");
+const X_PROXY: HeaderName = HeaderName::from_static("x-proxy");
 
 pub async fn access_log(
     router: Arc<L7Router>,
@@ -35,7 +35,7 @@ pub async fn access_log(
 ) -> Result<Response<RespBody>, Infallible> {
     let start = std::time::Instant::now();
     let method = req.method().clone();
-    let path = req.uri().path().to_string(); // tanpa query, bisa berisi token
+    let path = req.uri().path().to_string();
     let pool = router
         .select_pool(&path, req.headers())
         .0
@@ -99,8 +99,8 @@ async fn handle_request(
     if req
         .headers()
         .get(CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok())
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
         .is_some_and(|length| length > max_body_bytes as u64)
     {
         return Ok(body_too_large_response(&router));
@@ -265,13 +265,13 @@ fn body_too_large_response(router: &L7Router) -> Response<RespBody> {
 
 fn forward_path_query(uri: &Uri, prefix: Option<&str>) -> String {
     let path = uri.path();
-    let path = prefix.map_or(path, |prefix| path.strip_prefix(prefix).unwrap_or(path));
-    let mut forwarded = if path.is_empty() {
+    let p = prefix.map_or(path, |prefix| path.strip_prefix(prefix).unwrap_or(path));
+    let mut forwarded = if p.is_empty() {
         "/".to_string()
-    } else if path.starts_with('/') {
-        path.to_string()
+    } else if p.starts_with('/') {
+        p.to_string()
     } else {
-        format!("/{path}")
+        format!("/{p}")
     };
     if let Some(query) = uri.query() {
         forwarded.push('?');

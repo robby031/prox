@@ -92,7 +92,7 @@ impl L7Router {
                     prefix: r.prefix,
                     strip_prefix: r.strip_prefix,
                     host,
-                    timeout: timeout,
+                    timeout,
                     max_attempt: r.max_attempt,
                 })
             })
@@ -131,10 +131,10 @@ impl L7Router {
             routes,
             fallback,
             fallback_timeout,
-            fallback_max_attempt: fallback_max_attempt,
+            fallback_max_attempt,
             fallback_headers,
-            secret: secret,
-            client: client,
+            secret,
+            client,
             error_pages,
             rate_limit,
             health_tasks,
