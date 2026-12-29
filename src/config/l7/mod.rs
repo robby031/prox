@@ -1,5 +1,6 @@
 pub mod circuit_breaker;
 mod headers;
+mod http_redirect;
 pub mod rate_limit;
 pub mod route;
 pub(crate) mod tls;
@@ -10,6 +11,7 @@ use crate::config::default::{
 };
 use crate::config::l7::circuit_breaker::CircuitBreakerConfig;
 use crate::config::l7::headers::HeadersConfig;
+use crate::config::l7::http_redirect::HttpRedirectConfig;
 use crate::config::l7::rate_limit::RateLimitConfig;
 use crate::config::l7::route::RouteConfig;
 use crate::config::l7::tls::TlsConfig;
@@ -43,6 +45,7 @@ pub struct L7Config {
     #[serde(default)]
     pub error_pages: HashMap<String, String>,
     pub tls: Option<TlsConfig>,
+    pub http_redirect: Option<HttpRedirectConfig>,
     pub backend_ca_cert: Option<String>,
     #[serde(default = "default_max_connections")]
     pub max_connections: usize,
@@ -64,6 +67,20 @@ impl L7Config {
         );
         validate_backend_weights(&self.backends, &self.backup_backends, &self.backend_weights)?;
         ensure!(self.timeout_ms > 0, "config.l7.timeout_ms must be > 0");
+        if let Some(redirect) = &self.http_redirect {
+            ensure!(
+                self.tls.is_some(),
+                "config.l7.http_redirect requires config.l7.tls"
+            );
+            redirect
+                .listen_addr
+                .parse::<std::net::SocketAddr>()
+                .context("invalid config.l7.http_redirect.listen_addr")?;
+            ensure!(
+                redirect.https_port > 0,
+                "config.l7.http_redirect.https_port must be > 0"
+            );
+        }
         ensure!(
             self.interval_health > 0,
             "config.l7.interval_health must be > 0"
@@ -170,6 +187,23 @@ mod tests {
             "listen_addr = '127.0.0.1:8080'\nbackends = ['127.0.0.1:3000']\nmax_body_bytes = 0",
         )
         .unwrap();
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn redirect_requires_tls_and_valid_port() {
+        let base = "listen_addr = '127.0.0.1:443'\nbackends = ['127.0.0.1:3000']";
+        let redirect = "[http_redirect]\nlisten_addr = '127.0.0.1:80'";
+        let config: L7Config = toml::from_str(&format!("{base}\n{redirect}")).unwrap();
+        assert!(config.validate().is_err());
+
+        let tls = "[tls]\ncert = 'cert.pem'\nkey = 'key.pem'";
+        let config: L7Config = toml::from_str(&format!("{base}\n{tls}\n{redirect}")).unwrap();
+        config.validate().unwrap();
+        assert_eq!(config.http_redirect.unwrap().https_port, 443);
+
+        let config: L7Config =
+            toml::from_str(&format!("{base}\n{tls}\n{redirect}\nhttps_port = 0")).unwrap();
         assert!(config.validate().is_err());
     }
 

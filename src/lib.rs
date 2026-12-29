@@ -1,4 +1,5 @@
 mod config;
+mod http_redirect;
 mod lb;
 mod metrics_endpoint;
 mod proxy;
@@ -125,6 +126,14 @@ pub async fn run(cfg: ConfigSections) -> Result<()> {
             if initial_cfg.metrics.listen_addr != updated.metrics.listen_addr {
                 tracing::warn!("config.metrics.listen_addr changed; restart required");
             }
+            if initial_cfg
+                .l7
+                .as_ref()
+                .and_then(|l7| l7.http_redirect.as_ref())
+                != updated.l7.as_ref().and_then(|l7| l7.http_redirect.as_ref())
+            {
+                tracing::warn!("config.l7.http_redirect changed; restart required");
+            }
 
             let next_router = match (&reload_l7, &updated.l7) {
                 (Some(_), Some(l7)) => match build_router(l7, secret.clone()) {
@@ -203,7 +212,15 @@ pub async fn run(cfg: ConfigSections) -> Result<()> {
 
     let metrics = metrics_endpoint::run(&cfg.metrics.listen_addr, metrics_handle, shutdown.clone());
 
-    tokio::try_join!(l4, l7, metrics)?;
+    let redirect = async {
+        if let Some(redirect) = cfg.l7.as_ref().and_then(|l7| l7.http_redirect.as_ref()) {
+            http_redirect::run(&redirect.listen_addr, redirect.https_port, shutdown.clone())
+                .await?;
+        }
+        anyhow::Ok(())
+    };
+
+    tokio::try_join!(l4, l7, metrics, redirect)?;
     Ok(())
 }
 

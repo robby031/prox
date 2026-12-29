@@ -56,6 +56,11 @@ key = "key.pem"
 # "api.example.com" = { cert = "api-cert.pem", key = "api-key.pem" }
 # "app.example.com" = { cert = "app-cert.pem", key = "app-key.pem" }
 
+# Opsional; listener HTTP yang membalas 308 ke listener HTTPS.
+# [config.l7.http_redirect]
+# listen_addr = "0.0.0.0:80"
+# https_port = 443
+
 [config.l7.headers]
 # Opsional; header_read_timeout_sec default 10 sec
 # header_read_timeout_sec = 10

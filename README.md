@@ -105,6 +105,18 @@ Routing berdasarkan `host` dan `prefix`. Route dengan `host` dicek duluan, lalu 
 - Sertifikat harus berlaku untuk hostname yang dipetakan. Semua cert & key dibaca saat startup.
 - Tanpa verifikasi sertifikat klien. Gagal atau timeout handshake langsung tutup koneksi.
 
+## `[config.l7.http_redirect]`
+
+Listener HTTP opsional untuk mengarahkan request ke HTTPS. Memerlukan `[config.l7.tls]`.
+
+```toml
+[config.l7.http_redirect]
+listen_addr = "0.0.0.0:80"
+# https_port = 443
+```
+
+Semua metode dibalas `308 Permanent Redirect`. Header `Location` memakai host dari request, path, dan query yang sama, tanpa port HTTP asal. `https_port` default `443`; isi sesuai port listener HTTPS jika berbeda. Host yang hilang atau tidak valid dibalas `400`.
+
 ## `[config.l7.headers]`
 
 Pasangan `nama = "nilai"` yang ditambah ke semua request ke pool fallback (menimpa header klien kalau namanya sama). `header_read_timeout_sec` mengatur batas baca header request (default `10` detik, harus lebih dari `0`) dan nggak diteruskan ke backend.
@@ -188,6 +200,7 @@ Kirim `SIGHUP` buat reload `config.toml`. Kalau invalid atau gagal validasi, con
 | `backend_ca_cert`               |             ✓              |               |
 | `listen_addr`                   |                            |       ✓       |
 | `tls`                           |                            |       ✓       |
+| `http_redirect`                 |                            |       ✓       |
 | `max_connections`               |                            |       ✓       |
 | `max_body_bytes`                |                            |       ✓       |
 | `graceful_shutdown_timeout_sec` |                            |       ✓       |
